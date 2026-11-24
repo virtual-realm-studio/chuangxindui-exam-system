@@ -1,0 +1,65 @@
+{
+  "name": "chuangxindui-exam-system",
+  "productName": "创新队考试系统",
+  "version": "1.1.0",
+  "main": "main.js",
+  "author": "创新队",
+  "license": "UNLICENSED",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win nsis --x64 -c.nsis.perMachine=true -c.nsis.artifactName=\"创新队考试系统-全机安装-${version}.exe\" --publish never",
+    "dist:user": "electron-builder --win nsis --x64 -c.nsis.perMachine=false -c.nsis.artifactName=\"创新队考试系统-当前用户安装-${version}.exe\" --publish never",
+    "dist:zip": "electron-builder --win zip --x64 -c.win.artifactName=\"创新队考试系统-免安装-${version}.zip\" --publish never",
+    "dist:all": "npm run dist && npm run dist:user && npm run dist:zip",
+    "postinstall": "node node_modules/electron/install.js"
+  },
+  "build": {
+    "appId": "org.cxdx.kh",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "package.json",
+      "favicon.ico"
+    ],
+    "extraResources": [
+      {
+        "from": "resources",
+        "to": ".",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "executableName": "ChuangxinExamSystem",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": true,
+      "allowElevation": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "runAfterFinish": true,
+      "shortcutName": "创新队考试系统",
+      "uninstallDisplayName": "创新队考试系统",
+      "artifactName": "创新队考试系统-Setup-${version}.exe"
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.4.1",
+    "electron-builder": "^26.18.1"
+  }
+}

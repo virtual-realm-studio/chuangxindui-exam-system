@@ -1,0 +1,7 @@
+- [x] 白名单快捷键行为与需求一致（Alt+F4、F11、F5、Ctrl+R、Ctrl+X/C/V/A）
+- [x] 输入法切换组合放行（Ctrl+Space、Ctrl+Shift、Alt+Shift）
+- [x] 普通字符、中文输入、方向键、Tab、Enter、Backspace、Delete 正常可用
+- [x] 非白名单快捷键被拦截（Ctrl+W/T/N/P/S、Ctrl+Z、F12、Ctrl+Shift+I、Alt+Space、F1–F4/F6–F10）
+- [x] 窗口失焦后不再拦截，其他程序键盘操作正常
+- [x] 现有全屏切换（含快速连按）、刷新、外链、右键菜单行为未受影响
+- [x] 三种发布产物重新构建成功
