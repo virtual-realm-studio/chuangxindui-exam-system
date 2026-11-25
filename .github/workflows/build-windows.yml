@@ -47,10 +47,41 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
 
-          $assets = @(Get-ChildItem -Path dist -File | Where-Object { $_.Extension -in '.exe', '.zip' })
-          if ($assets.Count -eq 0) {
+          # GitHub 会清除 release 附件名中的非 ASCII 字符，中文产物名会变成重名并导致上传 404，
+          # 因此上传前先复制为 ASCII 文件名
+          $labels = @{
+            '全机安装'     = 'Setup-perMachine'
+            '当前用户安装' = 'Setup-perUser'
+            '免安装'       = 'Portable'
+          }
+
+          $files = @(Get-ChildItem -Path dist -File | Where-Object { ($_.Extension -in '.exe', '.zip') -and ($_.Name -notlike '*__uninstaller*') })
+          if ($files.Count -eq 0) {
             throw 'dist 目录下未找到 .exe / .zip 构建产物'
           }
+
+          $staging = Join-Path $env:RUNNER_TEMP 'release-assets'
+          Remove-Item -Path $staging -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Path $staging -Force | Out-Null
+
+          $index = 0
+          foreach ($file in $files) {
+            $label = $null
+            foreach ($key in $labels.Keys) {
+              if ($file.Name -like "*$key*") {
+                $label = $labels[$key]
+                break
+              }
+            }
+            if (-not $label) {
+              $index++
+              $label = "Package-$index"
+            }
+            $target = Join-Path $staging "ChuangxinExamSystem-$label-$env:VERSION$($file.Extension)"
+            Copy-Item -Path $file.FullName -Destination $target -Force
+          }
+
+          $assets = @(Get-ChildItem -Path $staging -File)
 
           gh release view $env:TAG --repo $env:REPO --json tagName 2>$null | Out-Null
           if ($LASTEXITCODE -ne 0) {
