@@ -66,10 +66,10 @@
     }
   },
   "devDependencies": {
-    "electron": "^45.4.1",
-    "electron-builder": "^26.18.1"
+    "electron": "latest",
+    "electron-builder": "latest"
   },
   "dependencies": {
-    "electron-updater": "^6.8.11"
+    "electron-updater": "latest"
   }
 }
