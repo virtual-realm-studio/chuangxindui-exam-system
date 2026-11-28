@@ -30,7 +30,8 @@ jobs:
       - name: Install wrangler
         shell: pwsh
         run: |
-          npm install -g wrangler@4
+          npm config set allow-scripts=esbuild,workerd
+          npm install -g wrangler@latest
           wrangler --version
 
       - name: Read version from package.json
