@@ -1,7 +1,7 @@
 # 更新分发 Worker：只读访问 R2 桶 exam-updates
 name = "exam-updates"
 main = "src/index.js"
-compatibility_date = "2025-06-01"
+compatibility_date = "2026-11-28"
 
 # workers.dev 在国内不可直连，绑定考试站点域名下的更新子域
 [[routes]]
