@@ -2,6 +2,7 @@ const { app, BrowserWindow, Menu, shell, session, globalShortcut, dialog, deskto
 const path = require('path');
 const fs = require('fs');
 const { spawn, spawnSync } = require('child_process');
+const { scheduleUpdateCheck } = require('./updater');
 
 // 默认移除远程调试端口，除非显式允许（考试环境禁止调试）
 const ALLOW_REMOTE_DEBUG_ENV = 'EXAM_ALLOW_REMOTE_DEBUG';
@@ -615,6 +616,10 @@ function createWindow() {
     win.show();
     win.setFullScreen(true);
     startTopmostGuard(win);
+    scheduleUpdateCheck({
+      getWindow: () => mainWindow,
+      stopGuard: () => stopTopmostGuard(mainWindow)
+    });
     if (win.isFocused()) {
       registerSystemShortcutGuards();
     }

@@ -1,7 +1,7 @@
 {
   "name": "chuangxindui-exam-system",
   "productName": "创新队考试系统",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "main": "main.js",
   "author": "创新队",
   "license": "UNLICENSED",
@@ -21,9 +21,16 @@
     },
     "files": [
       "main.js",
+      "updater.js",
       "preload.js",
       "package.json",
       "favicon.ico"
+    ],
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://updates.invalid/exam-updates"
+      }
     ],
     "extraResources": [
       {
@@ -61,5 +68,8 @@
   "devDependencies": {
     "electron": "^45.4.1",
     "electron-builder": "^26.18.1"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
   }
 }

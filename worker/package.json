@@ -1,0 +1,11 @@
+{
+  "name": "exam-updates-worker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "创新队考试系统 Cloudflare Worker 更新服务（只读分发 R2 中的更新产物）",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  }
+}

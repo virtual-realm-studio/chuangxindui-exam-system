@@ -1,0 +1,14 @@
+# 更新分发 Worker：只读访问 R2 桶 exam-updates
+name = "exam-updates"
+main = "src/index.js"
+compatibility_date = "2025-06-01"
+
+# workers.dev 在国内不可直连，绑定考试站点域名下的更新子域
+[[routes]]
+pattern = "ks.cxdx.dpdns.org"
+custom_domain = true
+
+# 桶内按通道分目录：allusers/ 与 currentuser/
+[[r2_buckets]]
+binding = "UPDATES"
+bucket_name = "exam-updates"
