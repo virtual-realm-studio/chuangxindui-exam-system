@@ -66,10 +66,13 @@
     }
   },
   "devDependencies": {
-    "electron": "latest",
-    "electron-builder": "latest"
+    "electron": "^45.4.1",
+    "electron-builder": "^26.18.1"
   },
   "dependencies": {
-    "electron-updater": "latest"
+    "electron-updater": "^6.8.12"
+  },
+  "allowScripts": {
+    "electron-winstaller@5.4.0": true
   }
 }
