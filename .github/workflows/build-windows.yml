@@ -6,9 +6,12 @@ on:
 permissions:
   contents: write
 
+env:
+  R2_BUCKET: exam-updates
+
 jobs:
   build:
-    runs-on: windows-2025
+    runs-on: windows-latest
 
     steps:
       - name: Checkout
@@ -24,6 +27,12 @@ jobs:
         shell: pwsh
         run: npm ci
 
+      - name: Install wrangler
+        shell: pwsh
+        run: |
+          npm install -g wrangler@4
+          wrangler --version
+
       - name: Read version from package.json
         id: version
         shell: pwsh
@@ -32,9 +41,40 @@ jobs:
           "version=$version" >> $env:GITHUB_OUTPUT
           "tag=v$version" >> $env:GITHUB_OUTPUT
 
-      - name: Build all Windows packages
+      # 分通道构建：每个安装包构建完立即上传，保证该通道 latest.yml 指向正确的 exe
+      - name: Build per-machine installer
         shell: pwsh
-        run: npm run dist:all
+        run: npm run dist
+
+      - name: Publish per-machine build to R2 (allusers)
+        shell: pwsh
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node worker/scripts/publish.mjs --channel allusers --dir dist --bucket $env:R2_BUCKET
+
+      - name: Build per-user installer
+        shell: pwsh
+        run: npm run dist:user
+
+      - name: Publish per-user build to R2 (currentuser)
+        shell: pwsh
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node worker/scripts/publish.mjs --channel currentuser --dir dist --bucket $env:R2_BUCKET
+
+      - name: Build portable zip
+        shell: pwsh
+        run: npm run dist:zip
+
+      - name: Deploy update worker
+        working-directory: worker
+        shell: pwsh
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: wrangler deploy
 
       - name: Publish GitHub Release
         shell: pwsh
