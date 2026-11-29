@@ -10,6 +10,11 @@
  *   --dir <path>                      产物目录，默认 <cwd>/dist
  *   --bucket <name>                   R2 桶名，默认 exam-updates
  *   --dry-run                         只打印上传计划，不执行
+ *   --no-prune                        跳过发布后的旧版本清理
+ *
+ * 清理说明：上传完成后默认删除同通道下除 latest.yml、当前安装包与 blockmap 之外的所有对象。
+ * 清理依赖 CLOUDFLARE_API_TOKEN 与 CLOUDFLARE_ACCOUNT_ID（GitHub Actions 已注入）；
+ * 本地未设置时只打印警告并跳过，不影响发布结果。
  */
 
 import { spawnSync } from 'node:child_process';
@@ -18,11 +23,15 @@ import path from 'node:path';
 
 const VALID_CHANNELS = ['allusers', 'currentuser'];
 
+// Cloudflare REST API 根地址，用于列举与删除 R2 对象（wrangler 无 list 子命令）
+const API_BASE = 'https://api.cloudflare.com/client/v4';
+
 const opts = {
   channel: '',
   dir: path.join(process.cwd(), 'dist'),
   bucket: 'exam-updates',
   dryRun: false,
+  noPrune: false,
 };
 
 // ---------- 参数解析 ----------
@@ -32,6 +41,11 @@ for (let i = 0; i < argv.length; i += 1) {
 
   if (arg === '--dry-run') {
     opts.dryRun = true;
+    continue;
+  }
+
+  if (arg === '--no-prune') {
+    opts.noPrune = true;
     continue;
   }
 
@@ -105,7 +119,7 @@ for (const item of plan) {
 console.log('');
 
 if (opts.dryRun) {
-  console.log('--dry-run 已启用，未执行任何上传。');
+  console.log('--dry-run 已启用，未执行上传与清理。');
   process.exit(0);
 }
 
@@ -138,6 +152,116 @@ for (const item of plan) {
 console.log('');
 console.log(`全部完成：${plan.length} 个对象已上传到 ${opts.bucket}/${opts.channel}/`);
 
+// ---------- 清理旧版本 ----------
+if (opts.noPrune) {
+  console.log('已指定 --no-prune，跳过旧版本清理。');
+} else {
+  await pruneOldVersions(plan.map((item) => `${opts.channel}/${item.name}`));
+}
+
+// ---------- 清理与 API 工具 ----------
+/**
+ * 删除同通道下不属于当前版本的对象，只保留本次上传的 latest.yml、安装包与 blockmap。
+ * 缺少凭据或调用失败时只告警，不影响已完成的发布。
+ */
+async function pruneOldVersions(keepKeys) {
+  const token = process.env.CLOUDFLARE_API_TOKEN;
+  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
+  const prefix = `${opts.channel}/`;
+
+  if (!token || !accountId) {
+    console.warn('[跳过清理] 未设置 CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID，R2 中的旧版本文件仍会保留');
+    return;
+  }
+
+  console.log(`清理旧版本：列举 ${opts.bucket}/${prefix} ...`);
+
+  let objects;
+  try {
+    objects = await listObjects(accountId, token, prefix);
+  } catch (err) {
+    console.warn(`[清理失败] 列举对象出错：${err.message}（上传已完成，旧文件未删除）`);
+    return;
+  }
+
+  const keep = new Set(keepKeys);
+  const stale = objects.filter((obj) => obj.key.startsWith(prefix) && !keep.has(obj.key));
+
+  if (stale.length === 0) {
+    console.log('没有需要清理的旧版本文件。');
+    return;
+  }
+
+  let deleted = 0;
+  let freed = 0;
+  for (const obj of stale) {
+    try {
+      await deleteObject(accountId, token, obj.key);
+      deleted += 1;
+      freed += obj.size || 0;
+      console.log(`  已删除 ${obj.key}${obj.size ? `（${formatSize(obj.size)}）` : ''}`);
+    } catch (err) {
+      console.warn(`  删除失败 ${obj.key}：${err.message}`);
+    }
+  }
+
+  console.log(`清理完成：删除 ${deleted}/${stale.length} 个旧文件，释放 ${formatSize(freed)}`);
+}
+
+/** 按前缀分页列举通道下的所有对象 */
+async function listObjects(accountId, token, prefix) {
+  const collected = [];
+  let cursor = '';
+
+  for (;;) {
+    const params = new URLSearchParams({ prefix, per_page: '1000' });
+    if (cursor) params.set('cursor', cursor);
+
+    const url = `${API_BASE}/accounts/${accountId}/r2/buckets/${encodeURIComponent(opts.bucket)}/objects?${params}`;
+    const payload = await requestJson(url, token, 'GET');
+
+    if (Array.isArray(payload.result)) collected.push(...payload.result);
+
+    const info = payload.result_info || {};
+    if (!info.is_truncated || !info.cursor) break;
+    cursor = info.cursor;
+  }
+
+  return collected;
+}
+
+async function deleteObject(accountId, token, key) {
+  const url = `${API_BASE}/accounts/${accountId}/r2/buckets/${encodeURIComponent(opts.bucket)}/objects/${encodeObjectKey(key)}`;
+  await requestJson(url, token, 'DELETE');
+}
+
+/** 调用 Cloudflare API 并校验 success 字段 */
+async function requestJson(url, token, method) {
+  const response = await fetch(url, {
+    method,
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+  let payload = null;
+  try {
+    payload = await response.json();
+  } catch {
+    // 非 JSON 响应按失败处理
+  }
+
+  if (!response.ok || !payload || payload.success !== true) {
+    const message = (payload && payload.errors && payload.errors[0] && payload.errors[0].message) || `HTTP ${response.status}`;
+    throw new Error(message);
+  }
+
+  return payload;
+}
+
+/** 对象键中的斜杠必须保留原样，其余保留字符逐个编码 */
+function encodeObjectKey(key) {
+  return key.split('/').map(encodeURIComponent).join('/');
+}
+
 // ---------- 工具函数 ----------
 function pickField(text, regex) {
   const match = regex.exec(text);
@@ -157,6 +281,6 @@ function formatSize(bytes) {
 
 function fail(message) {
   console.error(`[错误] ${message}`);
-  console.error('用法：node worker/scripts/publish.mjs --channel <allusers|currentuser> [--dir <产物目录>] [--bucket exam-updates] [--dry-run]');
+  console.error('用法：node worker/scripts/publish.mjs --channel <allusers|currentuser> [--dir <产物目录>] [--bucket exam-updates] [--dry-run] [--no-prune]');
   process.exit(1);
 }
