@@ -4,7 +4,7 @@
   "version": "1.2.1",
   "main": "main.js",
   "author": "创新队",
-  "license": "GNU AFFERO GENERAL PUBLIC LICENSE",
+  "license": "GNU Affero General Public License v3.0",
   "scripts": {
     "start": "electron .",
     "dist": "electron-builder --win nsis --x64 -c.nsis.perMachine=true -c.nsis.artifactName=\"创新队考试系统-全机安装-${version}.exe\" --publish never",
