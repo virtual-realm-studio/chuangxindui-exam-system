@@ -1,7 +1,7 @@
 {
   "name": "chuangxindui-exam-system",
   "productName": "创新队考试系统",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "main": "main.js",
   "author": "创新队",
   "license": "UNLICENSED",
@@ -66,8 +66,8 @@
     }
   },
   "devDependencies": {
-    "electron": "^45.4.1",
-    "electron-builder": "^26.18.1"
+    "electron": "latest",
+    "electron-builder": "latest"
   },
   "dependencies": {
     "electron-updater": "^6.8.12"

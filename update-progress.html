@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+  <title>创新队考试系统更新</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      height: 100%;
+      margin: 0;
+      overflow: hidden;
+    }
+
+    [hidden] {
+      display: none !important;
+    }
+
+    body {
+      background: #0f172a;
+      color: #e2e8f0;
+      font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", Arial, sans-serif;
+      font-size: 13px;
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+      cursor: default;
+    }
+
+    .app {
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      padding: 16px 22px 14px;
+    }
+
+    .title {
+      font-size: 16px;
+      font-weight: 600;
+      line-height: 22px;
+      color: #f1f5f9;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .subtitle {
+      margin-top: 3px;
+      font-size: 12px;
+      line-height: 17px;
+      color: #94a3b8;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .track {
+      margin-top: 12px;
+      height: 8px;
+      border-radius: 999px;
+      background: #334155;
+      overflow: hidden;
+    }
+
+    .fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #2563eb, #3b82f6);
+      transition: width .25s ease;
+    }
+
+    .percent {
+      margin-top: 10px;
+      font-size: 26px;
+      font-weight: 700;
+      line-height: 30px;
+      color: #3b82f6;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .detail {
+      margin-top: 3px;
+      font-size: 12px;
+      line-height: 17px;
+      color: #94a3b8;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .error {
+      display: -webkit-box;
+      -webkit-line-clamp: 3;
+      -webkit-box-orient: vertical;
+      margin-top: 8px;
+      font-size: 12px;
+      line-height: 16px;
+      color: #f87171;
+      overflow: hidden;
+      word-break: break-all;
+    }
+
+    .actions {
+      margin-top: auto;
+      padding-top: 8px;
+      display: flex;
+      gap: 10px;
+      justify-content: flex-end;
+    }
+
+    .btn {
+      min-width: 104px;
+      height: 30px;
+      padding: 0 16px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      font-family: inherit;
+      font-size: 13px;
+      cursor: pointer;
+      transition: background-color .15s ease, border-color .15s ease;
+    }
+
+    .btn:disabled {
+      opacity: .5;
+      cursor: default;
+    }
+
+    .btn-primary {
+      background: #3b82f6;
+      color: #ffffff;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: #2563eb;
+    }
+
+    .btn-ghost {
+      background: #334155;
+      color: #e2e8f0;
+      border-color: #475569;
+    }
+
+    .btn-ghost:hover:not(:disabled) {
+      background: #3f4c63;
+    }
+  </style>
+</head>
+
+<body>
+  <div class="app">
+    <div class="title" id="title">正在下载更新</div>
+    <div class="subtitle" id="subtitle">当前版本 v— → 目标版本 v—</div>
+    <div class="track">
+      <div class="fill" id="fill"></div>
+    </div>
+    <div class="percent" id="percent">0%</div>
+    <div class="detail" id="detail">已下载 — / — · 计算中</div>
+    <div class="error" id="error" hidden></div>
+    <div class="actions">
+      <button type="button" class="btn btn-ghost" id="btn-cancel">取消下载</button>
+      <button type="button" class="btn btn-primary" id="btn-retry" hidden>重试下载</button>
+      <button type="button" class="btn btn-ghost" id="btn-back" hidden>返回考试</button>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      var api = window.updateProgress || null;
+
+      var MB = 1024 * 1024;
+      var PLACEHOLDER = '—';
+      var CALCULATING = '计算中';
+
+      var el = {
+        title: document.getElementById('title'),
+        subtitle: document.getElementById('subtitle'),
+        fill: document.getElementById('fill'),
+        percent: document.getElementById('percent'),
+        detail: document.getElementById('detail'),
+        error: document.getElementById('error'),
+        cancel: document.getElementById('btn-cancel'),
+        retry: document.getElementById('btn-retry'),
+        back: document.getElementById('btn-back')
+      };
+
+      var currentState = 'downloading';
+      var currentVersion = '';
+      var targetVersion = '';
+
+      // 数字安全转换：非法值统一返回 null，由各格式化函数降级显示
+      function toNumber(value) {
+        var num = Number(value);
+        return isFinite(num) ? num : null;
+      }
+
+      // 字节转 MB，保留 1 位小数
+      function formatSize(bytes) {
+        var num = toNumber(bytes);
+        if (num === null || num < 0) {
+          return PLACEHOLDER;
+        }
+        return (num / MB).toFixed(1) + ' MB';
+      }
+
+      // 速度转 MB/s，保留 1 位小数；≤0 或缺失时视为尚未计算出
+      function formatSpeed(bytesPerSecond) {
+        var num = toNumber(bytesPerSecond);
+        if (num === null || num <= 0) {
+          return CALCULATING;
+        }
+        return (num / MB).toFixed(1) + ' MB/s';
+      }
+
+      // 剩余时间 = (total - transferred) / bytesPerSecond
+      function formatRemaining(transferred, total, bytesPerSecond) {
+        var done = toNumber(transferred);
+        var all = toNumber(total);
+        var speed = toNumber(bytesPerSecond);
+        if (done === null || all === null || speed === null || all <= 0 || speed <= 0) {
+          return CALCULATING;
+        }
+        var remain = (all - done) / speed;
+        if (!isFinite(remain) || remain < 0) {
+          return CALCULATING;
+        }
+        if (remain > 60) {
+          var seconds = Math.round(remain);
+          var minutes = Math.floor(seconds / 60);
+          return '约 ' + minutes + '分' + (seconds % 60) + '秒';
+        }
+        return '约 ' + Math.round(remain) + ' 秒';
+      }
+
+      function setHidden(node, hidden) {
+        if (!node) {
+          return;
+        }
+        if (hidden) {
+          node.setAttribute('hidden', '');
+        } else {
+          node.removeAttribute('hidden');
+        }
+      }
+
+      function setDisabled(node, disabled) {
+        if (node) {
+          node.disabled = Boolean(disabled);
+        }
+      }
+
+      // 仅更新有值的版本号，缺失时保留上一次的显示
+      function renderSubtitle(payload) {
+        var data = payload || {};
+        if (data.currentVersion) {
+          currentVersion = String(data.currentVersion);
+        }
+        if (data.targetVersion) {
+          targetVersion = String(data.targetVersion);
+        }
+        el.subtitle.textContent = '当前版本 v' + (currentVersion || PLACEHOLDER) +
+          ' → 目标版本 v' + (targetVersion || PLACEHOLDER);
+      }
+
+      function renderDetail(payload) {
+        var data = payload || {};
+        el.detail.textContent = '已下载 ' + formatSize(data.transferred) +
+          ' / ' + formatSize(data.total) +
+          ' · ' + formatSpeed(data.bytesPerSecond) +
+          ' · 剩余' + formatRemaining(data.transferred, data.total, data.bytesPerSecond);
+      }
+
+      // 按 state 切换标题、提示文本与按钮组合
+      function renderState(state, message) {
+        if (state === 'failed' || state === 'done') {
+          currentState = state;
+        } else {
+          currentState = 'downloading';
+        }
+
+        if (currentState === 'failed') {
+          el.title.textContent = '下载失败';
+          el.error.textContent = message ? String(message) : '下载过程中出现异常，请重试。';
+          setHidden(el.error, false);
+          setHidden(el.cancel, true);
+          setHidden(el.retry, false);
+          setHidden(el.back, false);
+          setDisabled(el.cancel, false);
+          setDisabled(el.retry, false);
+          setDisabled(el.back, false);
+          return;
+        }
+
+        el.error.textContent = '';
+        setHidden(el.error, true);
+
+        if (currentState === 'done') {
+          // 完成态：进度满格，按钮全部禁用，主进程随后自动关窗
+          el.title.textContent = '下载完成';
+          el.fill.style.width = '100%';
+          el.percent.textContent = '100%';
+          setHidden(el.cancel, true);
+          setHidden(el.retry, true);
+          setHidden(el.back, false);
+          setDisabled(el.cancel, true);
+          setDisabled(el.retry, true);
+          setDisabled(el.back, true);
+          return;
+        }
+
+        el.title.textContent = '正在下载更新';
+        setHidden(el.cancel, false);
+        setHidden(el.retry, true);
+        setHidden(el.back, true);
+        setDisabled(el.cancel, false);
+        setDisabled(el.retry, false);
+        setDisabled(el.back, false);
+      }
+
+      function renderProgress(payload) {
+        var data = payload || {};
+        // 失败后重新收到进度，说明主进程已重启下载
+        if (currentState === 'failed') {
+          renderState('downloading');
+        }
+        if (currentState === 'done') {
+          return;
+        }
+
+        var percent = toNumber(data.percent);
+        percent = percent === null ? 0 : Math.min(100, Math.max(0, percent));
+
+        el.fill.style.width = percent.toFixed(2) + '%';
+        el.percent.textContent = Math.round(percent) + '%';
+        renderDetail(data);
+      }
+
+      function invoke(name) {
+        if (!api || typeof api[name] !== 'function') {
+          return;
+        }
+        try {
+          api[name]();
+        } catch (err) {
+          // 忽略调用异常，保持界面可用
+        }
+      }
+
+      function bindButtons() {
+        el.cancel.addEventListener('click', function () {
+          invoke('cancel');
+        });
+        el.retry.addEventListener('click', function () {
+          invoke('retry');
+        });
+        el.back.addEventListener('click', function () {
+          invoke('backToExam');
+        });
+      }
+
+      function init() {
+        renderSubtitle(null);
+        renderState('downloading');
+        bindButtons();
+
+        // 无 preload 注入时（例如直接在浏览器打开）保持静态界面，不报错
+        if (!api) {
+          return;
+        }
+
+        if (typeof api.onState === 'function') {
+          api.onState(function (payload) {
+            var data = payload || {};
+            renderSubtitle(data);
+            renderState(data.state, data.message);
+          });
+        }
+
+        if (typeof api.onProgress === 'function') {
+          api.onProgress(renderProgress);
+        }
+      }
+
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', init);
+      } else {
+        init();
+      }
+    })();
+  </script>
+</body>
+
+</html>

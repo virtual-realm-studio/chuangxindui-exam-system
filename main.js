@@ -173,6 +173,13 @@ app.setName(APP_NAME);
 Menu.setApplicationMenu(null);
 
 let mainWindow = null;
+let updateFlowActive = false;
+
+// 更新流程进行中：主窗口已关闭、进度窗口可能还没创建，禁止因“所有窗口关闭”退出应用
+function setUpdateFlowActive(active) {
+  updateFlowActive = Boolean(active);
+}
+
 const popupWindows = new Set();
 
 let guardProcess = null;
@@ -618,7 +625,47 @@ function createWindow() {
     startTopmostGuard(win);
     scheduleUpdateCheck({
       getWindow: () => mainWindow,
-      stopGuard: () => stopTopmostGuard(mainWindow)
+      stopGuard: () => stopTopmostGuard(mainWindow),
+      closeExamWindow: () => new Promise((resolve) => {
+        const win = mainWindow;
+        if (!win || win.isDestroyed()) {
+          mainWindow = null;
+          resolve();
+          return;
+        }
+        let settled = false;
+        const finish = () => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          resolve();
+        };
+        win.once('closed', finish);
+        try {
+          win.close();
+        } catch (err) {
+          // 忽略关闭失败，交给下面的强制销毁兜底
+        }
+        setTimeout(() => {
+          if (!win.isDestroyed()) {
+            try {
+              win.destroy();
+            } catch (err) {
+              // 忽略销毁失败
+            }
+          }
+          finish();
+        }, 1500);
+      }),
+      reopenExamWindow: () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          return;
+        }
+        mainWindow = null;
+        createWindow();
+      },
+      setUpdateFlowActive
     });
     if (win.isFocused()) {
       registerSystemShortcutGuards();
@@ -650,6 +697,7 @@ function createWindow() {
 
   win.on('closed', () => {
     stopTopmostGuard(win);
+    unregisterSystemShortcutGuards();
     for (const popup of popupWindows) {
       if (!popup.isDestroyed()) {
         popup.close();
@@ -743,6 +791,9 @@ if (ensureAdministrator()) {
 }
 
 app.on('window-all-closed', () => {
+  if (updateFlowActive) {
+    return;
+  }
   app.quit();
 });
 

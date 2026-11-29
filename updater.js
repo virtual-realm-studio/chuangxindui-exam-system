@@ -2,6 +2,7 @@ const { app, net, dialog } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const path = require('path');
 const fs = require('fs');
+const updateWindow = require('./update-window');
 
 // 更新服务占位地址，真实地址由环境变量或 Worker 下发配置覆盖
 const DEFAULT_UPDATE_SERVER = 'https://ks.cxdx.dpdns.org';
@@ -110,12 +111,36 @@ function resolveParentWindow(getWindow) {
   return null;
 }
 
+// 判断已有窗口能否继续作为对话框父窗口（考试主窗口关闭后其引用不可再用）
+function isUsableWindow(win) {
+  try {
+    return Boolean(win) && !win.isDestroyed();
+  } catch (err) {
+    return false;
+  }
+}
+
 // 统一弹窗入口：有父窗口时挂到父窗口上
 function showMessageBox(parentWindow, options) {
   if (parentWindow) {
     return dialog.showMessageBox(parentWindow, options);
   }
   return dialog.showMessageBox(options);
+}
+
+// 错误原因文本，供日志与失败态提示复用
+function errorMessage(err) {
+  if (!err) {
+    return '未知错误';
+  }
+  return err && err.message ? String(err.message) : String(err);
+}
+
+// 统一定时等待，用于让界面把 100% 显示出来
+function delay(ms) {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 }
 
 // 拉取通道配置；超时、非 200、解析失败都静默返回 null（只记日志，不打扰考生）
@@ -167,30 +192,64 @@ function registerUpdaterLogging() {
   });
 }
 
-// 下载并提示重启；任何异常都只弹错误框，保证应用继续可用
+// 配置更新器：关闭自动下载与退出时自动安装，开发态读取项目根目录的开发配置
+function configureAutoUpdater(config, isDev) {
+  autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = false;
+  autoUpdater.allowPrerelease = false;
+
+  if (isDev) {
+    autoUpdater.forceDevUpdateConfig = true;
+    // Electron 45 开发态会误报 app.isPackaged，显式指向项目内的开发配置
+    const devConfigPath = path.join(app.getAppPath(), 'dev-app-update.yml');
+    if (fs.existsSync(devConfigPath)) {
+      autoUpdater.updateConfigPath = devConfigPath;
+    }
+  }
+
+  autoUpdater.setFeedURL({ provider: 'generic', url: config.feedUrl });
+}
+
+// 创建下载取消令牌（与 electron-updater 共用同一份 builder-util-runtime）
+function createCancellationToken() {
+  const { CancellationToken } = require('builder-util-runtime');
+  return new CancellationToken();
+}
+
+// 识别「考生取消」导致的失败，避免把主动取消显示成下载错误
+function isCancellationError(err) {
+  if (!err) {
+    return false;
+  }
+  const name = String(err.name || '');
+  const message = String(err.message || '');
+  return name === 'CancellationError' || /cancell?ed/i.test(name) || /cancell?ed/i.test(message);
+}
+
+// 下载并提示重启：先建进度窗口，再关闭考试窗口，最后在独立窗口中展示下载进度
 async function downloadAndPromptInstall(options) {
-  const { parentWindow, remoteVersion, currentVersion, config, isDev, stopGuard } = options;
+  const source = options || {};
+  const parentWindow = source.parentWindow || null;
+  const remoteVersion = String(source.remoteVersion || '');
+  const currentVersion = String(source.currentVersion || '');
+  const config = source.config || {};
+  const isDev = Boolean(source.isDev);
+
+  // main.js 注入的回调：缺失时降级为可用逻辑，不抛异常
+  const stopGuard = typeof source.stopGuard === 'function' ? source.stopGuard : null;
+  const closeExamWindow = typeof source.closeExamWindow === 'function' ? source.closeExamWindow : null;
+  const reopenExamWindow = typeof source.reopenExamWindow === 'function' ? source.reopenExamWindow : null;
+  const setUpdateFlowActive = typeof source.setUpdateFlowActive === 'function' ? source.setUpdateFlowActive : null;
 
   try {
-    autoUpdater.autoDownload = false;
-    autoUpdater.autoInstallOnAppQuit = false;
-    autoUpdater.allowPrerelease = false;
-    if (isDev) {
-      // 开发态读取项目根目录的 dev-app-update.yml
-      autoUpdater.forceDevUpdateConfig = true;
-      // Electron 45 开发态会误报 app.isPackaged，显式指向项目内的开发配置
-      const devConfigPath = path.join(app.getAppPath(), 'dev-app-update.yml');
-      if (fs.existsSync(devConfigPath)) {
-        autoUpdater.updateConfigPath = devConfigPath;
-      }
-    }
+    // 1. 配置更新器
+    configureAutoUpdater(config, isDev);
 
-    autoUpdater.setFeedURL({ provider: 'generic', url: config.feedUrl });
-
+    // 2. 下载前再确认一次版本，主窗口此时仍未关闭
     const checkResult = await autoUpdater.checkForUpdates();
     const availableVersion = checkResult && checkResult.updateInfo ? checkResult.updateInfo.version : null;
     if (!availableVersion || compareVersions(availableVersion, currentVersion) <= 0) {
-      await showMessageBox(parentWindow, {
+      await showMessageBox(isUsableWindow(parentWindow) ? parentWindow : null, {
         type: 'info',
         title: '未找到可用更新',
         message: '未找到可用更新',
@@ -201,15 +260,13 @@ async function downloadAndPromptInstall(options) {
       });
       return;
     }
-
-    await autoUpdater.downloadUpdate();
   } catch (err) {
-    const detail = err && err.message ? err.message : String(err);
-    console.warn('[updater] 更新下载失败：', detail);
-    await showMessageBox(parentWindow, {
+    const detail = errorMessage(err);
+    console.warn('[updater] 检查更新失败：', detail);
+    await showMessageBox(isUsableWindow(parentWindow) ? parentWindow : null, {
       type: 'error',
       title: '更新失败',
-      message: '更新下载失败，应用可继续使用',
+      message: '检查更新失败，应用可继续使用',
       detail,
       buttons: ['确定'],
       defaultId: 0,
@@ -219,47 +276,320 @@ async function downloadAndPromptInstall(options) {
     return;
   }
 
-  const restartChoice = await showMessageBox(parentWindow, {
-    type: 'info',
-    title: '更新已就绪',
-    message: '更新已下载完成',
-    detail: [
-      `v${remoteVersion} 已下载完成`,
-      `当前版本：v${currentVersion}`,
-      '',
-      '点击“立即重启”完成安装，点击“稍后”可在下次手动启动时再安装。'
-    ].join('\n'),
-    buttons: ['立即重启', '稍后'],
-    defaultId: 0,
-    cancelId: 1,
-    noLink: true
+  // 单轮下载会话状态：finishing 保证取消 / 失败 / 完成只处理一次
+  const session = {
+    token: null,
+    cancelled: false,
+    finishing: false,
+    onProgress: null
+  };
+
+  // 是否已回到考试界面，避免重复重建窗口或重复关窗
+  let returnedToExam = false;
+
+  // 唯一返回考试入口：先重建考试主窗口，再关进度窗口，最后放开退出抑制
+  function returnToExam() {
+    if (returnedToExam) {
+      return;
+    }
+    returnedToExam = true;
+
+    try {
+      updateWindow.setTaskbarProgress(-1);
+    } catch (err) {
+      console.warn('[updater] 清除任务栏进度失败：', errorMessage(err));
+    }
+
+    try {
+      if (reopenExamWindow) {
+        reopenExamWindow();
+      }
+    } catch (err) {
+      console.warn('[updater] 重建考试主窗口失败：', errorMessage(err));
+    }
+
+    try {
+      updateWindow.closeWindow();
+    } catch (err) {
+      console.warn('[updater] 关闭下载窗口失败：', errorMessage(err));
+    }
+
+    try {
+      if (setUpdateFlowActive) {
+        setUpdateFlowActive(false);
+      }
+    } catch (err) {
+      console.warn('[updater] 恢复退出策略失败：', errorMessage(err));
+    }
+  }
+
+  // 取消订阅下载进度，避免多轮重试后监听器叠加
+  function detachProgressListener() {
+    const listener = session.onProgress;
+    session.onProgress = null;
+    if (!listener) {
+      return;
+    }
+    try {
+      autoUpdater.removeListener('download-progress', listener);
+    } catch (err) {
+      console.warn('[updater] 移除下载进度监听失败：', errorMessage(err));
+    }
+  }
+
+  // 订阅下载进度：实时推送到进度窗口并同步任务栏进度
+  function attachProgressListener() {
+    detachProgressListener();
+    const listener = (progress) => {
+      const data = progress || {};
+      const rawPercent = Number(data.percent);
+      const percent = Number.isFinite(rawPercent) ? Math.min(100, Math.max(0, rawPercent)) : 0;
+      try {
+        updateWindow.sendProgress({
+          percent,
+          transferred: data.transferred,
+          total: data.total,
+          bytesPerSecond: data.bytesPerSecond
+        });
+        updateWindow.setTaskbarProgress(percent / 100);
+      } catch (err) {
+        console.warn('[updater] 推送下载进度失败：', errorMessage(err));
+      }
+    };
+    session.onProgress = listener;
+    autoUpdater.on('download-progress', listener);
+  }
+
+  // 下载成功后的二次确认：立即重启 / 稍后
+  async function promptRestart() {
+    if (returnedToExam) {
+      return;
+    }
+
+    let response = 1;
+    try {
+      const choice = await showMessageBox(null, {
+        type: 'info',
+        title: '更新已就绪',
+        message: '更新已下载完成',
+        detail: [
+          `v${remoteVersion} 已下载完成`,
+          `当前版本：v${currentVersion}`,
+          '',
+          '点击“立即重启”完成安装，点击“稍后”返回考试，稍后再安装。'
+        ].join('\n'),
+        buttons: ['立即重启', '稍后'],
+        defaultId: 0,
+        cancelId: 1,
+        noLink: true
+      });
+      response = choice && typeof choice.response === 'number' ? choice.response : 1;
+    } catch (err) {
+      console.warn('[updater] 显示重启确认框失败：', errorMessage(err));
+      response = 1;
+    }
+
+    if (response !== 0) {
+      // 保持 autoInstallOnAppQuit 关闭，仅返回考试
+      console.log('[updater] 用户选择稍后重启，本次不自动安装');
+      returnToExam();
+      return;
+    }
+
+    // 进入安装：更新流程保持激活，避免安装前因窗口全关而退出
+    if (isDev) {
+      // 开发态不执行真实安装，直接回到考试界面，避免无窗口驻留
+      console.log('[updater] 开发态不执行真实安装，返回考试界面');
+      returnToExam();
+      return;
+    }
+
+    try {
+      autoUpdater.quitAndInstall(true, true);
+    } catch (err) {
+      console.warn('[updater] 调用安装失败：', errorMessage(err));
+      returnToExam();
+    }
+  }
+
+  // 执行一次下载会话（首次下载与重试共用）
+  async function runDownloadSession() {
+    session.cancelled = false;
+    session.finishing = false;
+    session.token = createCancellationToken();
+    const token = session.token;
+
+    attachProgressListener();
+
+    let failure = null;
+    try {
+      await autoUpdater.downloadUpdate(token);
+    } catch (err) {
+      failure = err;
+    } finally {
+      detachProgressListener();
+    }
+
+    // 主动取消：静默处理，界面已由取消入口切回考试
+    if (session.cancelled || isCancellationError(failure)) {
+      console.log('[updater] 更新下载已取消');
+      return;
+    }
+
+    if (failure) {
+      if (session.finishing) {
+        return;
+      }
+      session.finishing = true;
+      const detail = errorMessage(failure);
+      console.warn('[updater] 更新下载失败：', detail);
+      updateWindow.setTaskbarProgress(-1);
+      // 不关闭进度窗口，等待考生点「重试下载」或「返回考试」
+      updateWindow.sendState({
+        state: 'failed',
+        currentVersion,
+        targetVersion: remoteVersion,
+        message: detail
+      });
+      return;
+    }
+
+    if (session.finishing) {
+      return;
+    }
+    session.finishing = true;
+
+    console.log('[updater] 更新下载完成：v' + remoteVersion);
+    updateWindow.setTaskbarProgress(1);
+    updateWindow.sendState({
+      state: 'done',
+      currentVersion,
+      targetVersion: remoteVersion
+    });
+
+    // 留出时间让界面显示 100%
+    await delay(600);
+    if (returnedToExam) {
+      return;
+    }
+    updateWindow.closeWindow();
+    await promptRestart();
+  }
+
+  // 取消下载：点「取消下载」或用户关闭进度窗口
+  function handleCancel() {
+    if (session.cancelled) {
+      return;
+    }
+    session.cancelled = true;
+
+    try {
+      if (session.token) {
+        session.token.cancel();
+      }
+    } catch (err) {
+      console.warn('[updater] 取消下载失败：', errorMessage(err));
+    }
+
+    updateWindow.setTaskbarProgress(-1);
+    returnToExam();
+  }
+
+  // 重试下载：重置状态后复用同一个下载会话
+  function handleRetry() {
+    if (returnedToExam || !updateWindow.isOpen()) {
+      return;
+    }
+
+    session.cancelled = false;
+    session.finishing = false;
+    updateWindow.setTaskbarProgress(0);
+    updateWindow.sendState({
+      state: 'downloading',
+      currentVersion,
+      targetVersion: remoteVersion
+    });
+
+    runDownloadSession().catch((err) => {
+      console.warn('[updater] 重试下载出现未预期异常：', errorMessage(err));
+    });
+  }
+
+  // 3. 先创建独立进度窗口；创建失败时保持考试继续，不动主窗口
+  const progressWin = updateWindow.createWindow({
+    currentVersion,
+    targetVersion: remoteVersion,
+    onCancel: handleCancel,
+    onRetry: handleRetry,
+    onBack: returnToExam,
+    onClosed: () => {
+      console.log('[updater] 下载窗口已关闭');
+    }
   });
 
-  if (!restartChoice || restartChoice.response !== 0) {
-    // 不自动安装：autoInstallOnAppQuit 已关闭，仅记录日志
-    console.log('[updater] 用户选择稍后重启，本次不自动安装');
+  if (!progressWin) {
+    await showMessageBox(isUsableWindow(parentWindow) ? parentWindow : null, {
+      type: 'error',
+      title: '更新失败',
+      message: '无法创建下载窗口，应用可继续使用',
+      detail: '请关闭其他占用窗口后重启应用再试，或联系监考老师。',
+      buttons: ['确定'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true
+    });
     return;
+  }
+
+  // 4. 进入更新流程：抑制全窗口关闭退出 → 停全屏置顶巡检 → 关闭考试主窗口
+  try {
+    if (setUpdateFlowActive) {
+      setUpdateFlowActive(true);
+    }
+  } catch (err) {
+    console.warn('[updater] 标记更新流程失败：', errorMessage(err));
   }
 
   try {
-    if (typeof stopGuard === 'function') {
+    if (stopGuard) {
       stopGuard();
     }
   } catch (err) {
-    console.warn('[updater] 停止置顶巡检失败：', err && err.message ? err.message : err);
+    console.warn('[updater] 停止置顶巡检失败：', errorMessage(err));
   }
 
-  if (isDev) {
-    console.log('[updater] 开发态不执行真实安装，跳过 quitAndInstall');
-    return;
+  try {
+    if (closeExamWindow) {
+      // 兼容同步/异步两种实现
+      await Promise.resolve(closeExamWindow());
+    }
+  } catch (err) {
+    console.warn('[updater] 关闭考试主窗口失败：', errorMessage(err));
   }
 
-  autoUpdater.quitAndInstall(true, true);
+  // 5. 开始下载
+  try {
+    await runDownloadSession();
+  } catch (err) {
+    const detail = errorMessage(err);
+    console.warn('[updater] 下载会话异常：', detail);
+    if (!session.cancelled) {
+      session.finishing = true;
+      updateWindow.setTaskbarProgress(-1);
+      updateWindow.sendState({
+        state: 'failed',
+        currentVersion,
+        targetVersion: remoteVersion,
+        message: detail
+      });
+    }
+  }
 }
 
 // 完整检测流程：拉配置 → 比版本 → 询问 → 下载 → 询问重启
 async function runUpdateCheck(options) {
-  const { getWindow, stopGuard } = options;
+  const source = options || {};
+  const { getWindow, stopGuard } = source;
   const isDev = isDevLaunch();
 
   if (isDev && process.env.EXAM_UPDATE_FORCE_DEV !== '1') {
@@ -313,7 +643,10 @@ async function runUpdateCheck(options) {
     currentVersion,
     config,
     isDev,
-    stopGuard
+    stopGuard,
+    closeExamWindow: source.closeExamWindow,
+    reopenExamWindow: source.reopenExamWindow,
+    setUpdateFlowActive: source.setUpdateFlowActive
   });
 }
 
