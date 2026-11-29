@@ -67,7 +67,7 @@
   },
   "devDependencies": {
     "electron": "latest",
-    "electron-builder": "latest"
+    "electron-builder": "^26.18.1"
   },
   "dependencies": {
     "electron-updater": "^6.8.12"
