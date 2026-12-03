@@ -25,7 +25,9 @@ jobs:
 
       - name: Install dependencies
         shell: pwsh
-        run: npm ci
+        run: |
+         npm ci
+         npm install-scripts approve electron-winstaller
 
       - name: Install wrangler
         shell: pwsh
