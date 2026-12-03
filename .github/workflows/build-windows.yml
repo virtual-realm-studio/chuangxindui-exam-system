@@ -27,7 +27,6 @@ jobs:
         shell: pwsh
         run: |
          npm ci
-         npm install-scripts approve electron-winstaller
 
       - name: Install wrangler
         shell: pwsh
