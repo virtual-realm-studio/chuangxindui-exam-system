@@ -25,8 +25,7 @@ jobs:
 
       - name: Install dependencies
         shell: pwsh
-        run: |
-         npm ci
+        run: npm ci
 
       - name: Install wrangler
         shell: pwsh
