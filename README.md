@@ -1,0 +1,209 @@
+# 创新队考试系统
+
+基于 Electron 的 Windows 考试客户端。启动后进入主界面（非全屏、无巡检），由用户选择或创建考试；进入考试后自动全屏并开启键盘锁定与窗口置顶巡检，退出考试回到主界面，应用常驻托盘。
+
+- 当前版本：`2.0.0`
+- 应用标识：`org.cxdx.kh`
+- 许可证：GNU Affero General Public License v3.0（见 [LICENSE](LICENSE)）
+
+## 功能特性
+
+### 主界面
+
+- 以 1100 × 720 窗口启动，可缩放，不置顶、不全屏、不启巡检。
+- 内置考试「创新队测试网页」（`https://kh.cxdx.dpdns.org/`），固定置顶，不可修改、不可删除。
+- 可创建自定义考试：名称（必填）、网页地址（必填，仅 http/https）、图标地址（可选）。
+- 列出本机全部考试，支持进入、编辑、删除；数据保存在用户目录，重启后保留。
+- 关闭主界面不退出应用，改为隐藏，并通过 Windows 原生通知提示可从托盘恢复。
+
+### 考试窗口
+
+- 进入考试前弹窗说明退出方式与全屏/退出全屏方式，确认后才打开考试窗口。
+- 考试窗口全屏、置顶，并启动 PowerShell 置顶巡检脚本（`resources/topmost-guard.ps1`），第三方窗口弹出时自动顶回；脚本不可用时降级为 Electron 定时置顶。
+- 键盘白名单：仅放行 `Alt+F4`（退出考试）、`F11`（全屏切换）、`F5`、`Ctrl+R`（刷新）、`Ctrl+Space`（输入法切换）及普通字符输入，其余组合键与功能键一律拦截。
+- 窗口聚焦时通过 `globalShortcut` 占用 `Alt+Space`，避免系统窗口菜单遮挡；失焦自动释放，不影响其他程序。
+- 拦截 DevTools、`F12`、`Ctrl+Shift+I/J/C`、右键「检查」、复制/剪切/粘贴、拖拽、打印与另存为等快捷键。
+- 页面主世界注入加固脚本，禁用 `navigator.clipboard` 与 `execCommand` 的 copy/cut/paste/selectall。
+- 仅允许白名单内导航，禁止新窗口、外链与页面跳转。
+- 考试页加载失败时停止巡检并弹出带错误码的重试对话框，避免错误框被置顶窗口遮挡。
+
+### 托盘与退出
+
+- 应用启动即驻留通知区。
+- 非考试状态右键菜单：打开应用、设置、退出并关闭。
+- 考试进行中右键菜单仅保留「返回考试」，防止误操作中断考试。
+- 「退出并关闭」才会真正结束进程；主界面关闭按钮只隐藏窗口。
+
+### 设置与关于
+
+- 浅色 / 深色主题切换，选择结果持久化，并同步主窗口背景色。
+- 手动检测更新，显示最新版本、当前版本与更新说明。
+- 关于弹窗列出应用版本、Electron、Chromium、V8、Node.js 版本。
+
+### 权限与运行环境
+
+- 麦克风、摄像头、地理位置等权限全部放行（`setPermissionRequestHandler` / `setPermissionCheckHandler` / `setDevicePermissionHandler` 均返回允许）。
+- 屏幕共享请求自动选择第一个屏幕源，仅对应用自身窗口生效。
+- 主窗口与内部弹窗关闭内容保护（`setContentProtection(false)`），允许截屏与屏幕共享。
+- 启动时检测管理员权限，未提权则通过 UAC 自动重启并透传启动参数；提权失败弹窗提示后退出。
+- 关闭远程调试端口，禁用 DevTools。
+
+## 技术栈
+
+| 项目 | 版本 |
+| --- | --- |
+| Electron | 45.6.1 |
+| Chromium | 156.0.8078.129 |
+| V8 | 15.6.75.95-electron |
+| Node.js（运行时） | 24.23.0 |
+| electron-builder | 26.18.1 |
+| electron-updater | 6.8.12 |
+
+## 目录结构
+
+```
+.
+├─ main.js                    主进程：窗口、托盘、提权、IPC、会话权限
+├─ exam-window.js             考试窗口：全屏、键盘白名单、置顶巡检、加载失败处理
+├─ updater.js                 自动更新：检测、通道、下载进度、重启安装
+├─ update-window.js           独立下载进度窗口
+├─ update-progress.html       下载进度界面
+├─ update-progress-preload.js 下载进度窗口 preload
+├─ home.html / home.css / home.js   主界面
+├─ home-preload.js            主界面 preload（IPC 桥）
+├─ store.js                   本地数据读写（考试列表、主题）
+├─ tray.js                    托盘图标与菜单
+├─ preload.js                 考试页面 preload（按键、剪贴板、导航拦截）
+├─ resources/
+│  └─ topmost-guard.ps1       第三方窗口置顶巡检脚本（打包后随 extraResources 落盘）
+├─ build/
+│  └─ icon.ico                安装包与窗口图标
+├─ worker/                    更新分发服务（与主项目隔离）
+│  ├─ wrangler.toml           Worker 路由与 R2 绑定
+│  ├─ src/index.js            只读分发接口
+│  └─ scripts/publish.mjs     产物上传 R2 并清理历史版本
+├─ .github/workflows/
+│  ├─ build-windows.yml       构建三产物、发布 R2 与 GitHub Release
+│  └─ upstream-sync.yml       fork 仓库定时同步上游
+└─ dev-app-update.yml         开发态更新配置
+```
+
+## 环境要求
+
+- Windows 10/11 x64
+- Node.js 24.x（CI 使用 24.x，本地建议一致）
+- 可访问 npm 源；安装依赖时 `postinstall` 会自动下载 Electron 二进制
+
+## 本地开发
+
+```powershell
+npm install
+npm start
+```
+
+开发态说明：
+
+- 使用 `process.defaultApp` 判定开发态（Electron 45 在该环境会误报 `app.isPackaged`）。
+- 开发态默认不检查更新，需要验证更新链路时设置 `EXAM_UPDATE_FORCE_DEV=1`。
+- 主界面可直接创建考试，建议新增本地地址（如 `http://127.0.0.1:3000`）便于调试考试窗口行为。
+
+### 环境变量
+
+| 变量 | 说明 | 默认值 |
+| --- | --- | --- |
+| `EXAM_UPDATE_SERVER` | 更新服务根地址，覆盖默认值 | `https://ks.cxdx.dpdns.org` |
+| `EXAM_UPDATE_CHANNEL` | 开发态模拟安装通道：`allusers` / `currentuser` | `allusers` |
+| `EXAM_UPDATE_FORCE_DEV` | 设为 `1` 时开发态也执行更新检测 | 未设置 |
+
+## 打包
+
+```powershell
+npm run dist       # 全机安装（perMachine），输出 创新队考试系统-全机安装-<version>.exe
+npm run dist:user  # 当前用户安装，输出 创新队考试系统-当前用户安装-<version>.exe
+npm run dist:zip   # 免安装，输出 创新队考试系统-免安装-<version>.zip
+npm run dist:all   # 依次构建以上三个产物
+```
+
+- 所有命令均带 `--publish never`，不会隐式发布。
+- 产物输出到 `dist/`，同时生成 `latest.yml` 与 `.blockmap`，供 electron-updater 使用。
+- 安装包为 NSIS oneClick，安装后自动创建桌面与开始菜单快捷方式。
+- 若在中文路径、杀软实时防护开启的环境下构建失败（`EPERM`、`Can't open output file`），可先 `win-unpacked` 打包，再用 `electron-builder --prepackaged` 在临时 ASCII 目录输出，最后重命名产物。
+
+## 自动更新
+
+### 客户端流程
+
+1. 启动 5 秒后自动检测一次（仅启动时检测，不轮询）；设置页可手动检测。
+2. 识别安装通道：可执行文件位于 `Program Files` 为 `allusers`，位于 `%LOCALAPPDATA%\Programs` 为 `currentuser`；免安装 zip 版返回不支持。
+3. 请求 `GET <server>/config/<channel>` 获取版本号、`feedUrl` 与更新说明，与本地版本逐段比较。
+4. 有新版本时弹窗询问，确认后创建独立下载进度窗口，停止全屏巡检并隐藏主窗口。
+5. 下载支持实时进度、任务栏进度、取消与失败重试；完成后二次确认「立即重启 / 稍后」。
+6. 选择立即重启则调用 `quitAndInstall`，并设 30 秒看门狗：若进程未退出则恢复主界面，避免更新流程锁死考试入口。
+7. 考试中或更新流程中不触发检测，避免打断考试。
+
+### 更新服务（Cloudflare Worker + R2）
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /health` | 健康检查 |
+| `GET /config/:channel` | 解析 `latest.yml`，返回 `channel`、`version`、`feedUrl`、`downloadUrl`、`releasedAt` |
+| `GET /update/:channel/latest.yml` | 原样返回清单，`no-store` |
+| `GET\|HEAD /update/:channel/:file` | 分发安装包与 blockmap，支持 Range 断点续传 |
+
+- 通道白名单：`allusers`、`currentuser`。
+- R2 键结构：`<channel>/latest.yml`、`<channel>/<安装包或 blockmap 文件名>`。
+- `worker/wrangler.toml` 绑定 R2 桶 `exam-updates`，并以 `ks.cxdx.dpdns.org` 作为自定义域（`workers.dev` 域名在国内不可直连）。
+
+### 发布到 R2
+
+```powershell
+node worker/scripts/publish.mjs --channel allusers --dir dist
+node worker/scripts/publish.mjs --channel currentuser --dir dist
+```
+
+| 参数 | 说明 |
+| --- | --- |
+| `--channel` | 必填，`allusers` 或 `currentuser` |
+| `--dir` | 产物目录，默认 `<cwd>/dist` |
+| `--bucket` | R2 桶名，默认 `exam-updates` |
+| `--dry-run` | 只打印上传计划 |
+| `--no-prune` | 跳过发布后的历史版本清理 |
+
+上传 `latest.yml`、安装包与 blockmap 后，脚本会列举同通道全部对象，删除不在本次发布清单中的历史版本，仅保留最新一套文件。清理依赖 `CLOUDFLARE_API_TOKEN` 与 `CLOUDFLARE_ACCOUNT_ID`，缺失时只打印警告，不阻塞发布。
+
+## GitHub Actions
+
+`.github/workflows/build-windows.yml`（手动触发 `workflow_dispatch`）依次执行：
+
+1. 检出代码、安装 Node 24 与依赖，安装 `wrangler`
+2. 读取 `package.json` 版本号，生成 `v<version>` 标签
+3. 分通道构建：`npm run dist` → 上传 `allusers`；`npm run dist:user` → 上传 `currentuser`
+4. `npm run dist:zip` 构建免安装版
+5. `wrangler deploy` 部署更新 Worker
+6. 创建或更新 GitHub Release，并以 ASCII 文件名上传 `.exe` / `.zip`
+
+需要在仓库 Secrets 中配置：
+
+| Secret | 用途 |
+| --- | --- |
+| `CLOUDFLARE_API_TOKEN` | R2 上传、清理与 Worker 部署 |
+| `CLOUDFLARE_ACCOUNT_ID` | Cloudflare 账户标识 |
+
+工作流不依赖本地 `wrangler login`；R2 桶名通过 `env.R2_BUCKET` 指定。
+
+## 本地数据
+
+- 路径：`%APPDATA%\创新队考试系统\data.json`（`app.getPath('userData')`）。
+- 内容：考试列表（含内置考试）与主题。
+- 写入采用临时文件 + 重命名的原子方式，失败时退化为直接写入；文件损坏会自动备份为 `data.json.bak-<时间戳>` 后重建默认数据。
+
+## 已知限制
+
+- `Alt+Tab`、`Win`、`Ctrl+Alt+Del` 等系统级快捷键由操作系统优先处理，应用层无法拦截。
+- 全屏置顶巡检会处理第三方窗口，输入法候选框、任务栏、开始菜单及本应用弹窗会在排除名单内。
+- 免安装 zip 版不支持自动更新，需下载安装包升级。
+- 客户端启用内容保护会导致第三方软件无法捕获考试窗口画面，当前已按要求放开（`setContentProtection(false)`）。
+
+## 许可证
+
+本项目采用 GNU Affero General Public License v3.0，详见 [LICENSE](LICENSE)。
