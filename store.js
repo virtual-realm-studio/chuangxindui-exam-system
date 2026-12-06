@@ -16,6 +16,8 @@ const BUILTIN_EXAM = {
 
 const DATA_FILE = 'data.json';
 const THEMES = ['light', 'dark'];
+const CLOSE_BEHAVIORS = ['tray', 'quit'];
+const DEFAULT_CLOSE_BEHAVIOR = 'tray';
 
 function dataDir() {
   // EXAM_DATA_DIR 仅用于临时脚本/自测，正式运行取 userData
@@ -28,7 +30,7 @@ function dataFile() {
 }
 
 function defaultData() {
-  return { version: 1, theme: 'light', exams: [] };
+  return { version: 1, theme: 'light', closeBehavior: DEFAULT_CLOSE_BEHAVIOR, exams: [] };
 }
 
 function isHttpUrl(value) {
@@ -125,6 +127,9 @@ function load() {
   return {
     version: 1,
     theme: THEMES.includes(parsed.theme) ? parsed.theme : 'light',
+    closeBehavior: CLOSE_BEHAVIORS.includes(parsed.closeBehavior)
+      ? parsed.closeBehavior
+      : DEFAULT_CLOSE_BEHAVIOR,
     exams
   };
 }
@@ -164,6 +169,7 @@ function getState() {
   const data = load();
   return {
     theme: data.theme,
+    closeBehavior: data.closeBehavior,
     exams: [BUILTIN_EXAM, ...data.exams.slice().sort((a, b) => b.createdAt - a.createdAt)]
   };
 }
@@ -231,13 +237,149 @@ function getTheme() {
   return load().theme;
 }
 
+function getCloseBehavior() {
+  return load().closeBehavior;
+}
+
+function setCloseBehavior(value) {
+  if (!CLOSE_BEHAVIORS.includes(value)) return { ok: false, error: '无效的关闭行为' };
+
+  const data = load();
+  data.closeBehavior = value;
+  if (!save(data)) return { ok: false, error: SAVE_FAILED_ERROR };
+  return { ok: true, closeBehavior: value };
+}
+
+function getExam(id) {
+  return listExams().find((item) => item.id === id) || null;
+}
+
+// URL 归一化仅用于冲突判断；非法地址退回 trim 后的原始字符串
+function normalizeUrl(value) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  try {
+    return new URL(text).href;
+  } catch (err) {
+    return text;
+  }
+}
+
+// 构造单个考试的导出内容；内置考试不允许导出
+function buildExportPayload(id) {
+  if (id === BUILTIN_EXAM.id) return { ok: false, error: '内置考试不可导出' };
+
+  const exam = load().exams.find((item) => item.id === id);
+  if (!exam) return { ok: false, error: '考试不存在' };
+
+  return {
+    ok: true,
+    payload: {
+      format: 'cxdkh',
+      version: 1,
+      app: '创新队考试系统',
+      exportedAt: new Date().toISOString(),
+      exam: {
+        name: exam.name,
+        url: exam.url,
+        icon: exam.icon
+      }
+    }
+  };
+}
+
+// 解析 .cxdkh 配置文件内容
+function parseExamFile(text) {
+  if (typeof text !== 'string') return { ok: false, error: '文件内容不是有效的 JSON' };
+
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    return { ok: false, error: '文件内容不是有效的 JSON' };
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed.format !== 'cxdkh') {
+    return { ok: false, error: '不是有效的创新队考试配置文件' };
+  }
+
+  const source = parsed.exam;
+  if (!source || typeof source !== 'object' || Array.isArray(source)) {
+    return { ok: false, error: '配置文件缺少考试信息' };
+  }
+
+  const checked = validateInput(source);
+  if (!checked.ok) return { ok: false, error: checked.error };
+  return { ok: true, exam: { name: checked.name, url: checked.url, icon: checked.icon } };
+}
+
+// 在自定义考试中查找同名或同地址的冲突项
+function findConflict(name, url) {
+  const targetName = typeof name === 'string' ? name.trim() : '';
+  const targetUrl = normalizeUrl(url);
+
+  const found = load().exams.find((item) => {
+    if (targetName && item.name.trim() === targetName) return true;
+    return normalizeUrl(item.url) === targetUrl;
+  });
+  return found || null;
+}
+
+// 写入导入的考试：overwrite 复用原 id 与 createdAt，new 生成新记录
+function importExam(parsedExam, strategy, existingId) {
+  if (strategy !== 'overwrite' && strategy !== 'new') {
+    return { ok: false, error: '无效的导入方式' };
+  }
+
+  const checked = validateInput(parsedExam);
+  if (!checked.ok) return { ok: false, error: checked.error };
+
+  const data = load();
+
+  if (strategy === 'overwrite') {
+    if (existingId === BUILTIN_EXAM.id) return { ok: false, error: '考试不存在' };
+
+    const index = data.exams.findIndex((item) => item.id === existingId);
+    if (index === -1) return { ok: false, error: '考试不存在' };
+
+    const exam = {
+      ...data.exams[index],
+      name: checked.name,
+      url: checked.url,
+      icon: checked.icon
+    };
+    data.exams[index] = exam;
+    if (!save(data)) return { ok: false, error: SAVE_FAILED_ERROR };
+    return { ok: true, mode: 'overwrite', exam };
+  }
+
+  const exam = {
+    id: crypto.randomUUID(),
+    name: checked.name,
+    url: checked.url,
+    icon: checked.icon,
+    createdAt: Date.now()
+  };
+  data.exams.push(exam);
+  if (!save(data)) return { ok: false, error: SAVE_FAILED_ERROR };
+  return { ok: true, mode: 'new', exam };
+}
+
 module.exports = {
   BUILTIN_EXAM,
+  CLOSE_BEHAVIORS,
+  DEFAULT_CLOSE_BEHAVIOR,
   getState,
   listExams,
   addExam,
   updateExam,
   removeExam,
   setTheme,
-  getTheme
+  getTheme,
+  getCloseBehavior,
+  setCloseBehavior,
+  getExam,
+  buildExportPayload,
+  parseExamFile,
+  findConflict,
+  importExam
 };

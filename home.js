@@ -25,6 +25,10 @@
     updateChecking: false,
     startingExamId: null,
     themeBusy: false,
+    closeBehavior: 'tray',
+    closeBusy: false,
+    importing: false,
+    exportingId: null,
     lastFocused: null
   };
 
@@ -52,6 +56,7 @@
     }
 
     subscribeNavigate();
+    subscribeImportResult();
     refreshState();
   }
 
@@ -69,10 +74,14 @@
       'emptyTitle',
       'emptyDesc',
       'btnCreateExam',
+      'btnImportExam',
       'btnBack',
       'segmented',
       'themeLight',
       'themeDark',
+      'closeSegmented',
+      'closeTray',
+      'closeQuit',
       'updateVersion',
       'updateResult',
       'btnCheckUpdate',
@@ -136,6 +145,29 @@
       }
     } catch (err) {
       /* 导航订阅失败不影响主界面使用 */
+    }
+  }
+
+  function subscribeImportResult() {
+    if (!api || typeof api.onImportResult !== 'function') {
+      return;
+    }
+
+    try {
+      var unsubscribe = api.onImportResult(function (payload) {
+        var status = payload && payload.status === 'updated' ? 'updated' : 'imported';
+        var name = payload && typeof payload.name === 'string' ? payload.name : '';
+
+        refreshState().then(function () {
+          toast(buildImportMessage(status, name), 'success');
+        });
+      });
+
+      if (typeof unsubscribe === 'function') {
+        window.addEventListener('beforeunload', unsubscribe, { once: true });
+      }
+    } catch (err) {
+      /* 导入结果订阅失败不影响主界面使用 */
     }
   }
 
@@ -216,6 +248,10 @@
 
     if (snapshot.theme === 'light' || snapshot.theme === 'dark') {
       applyTheme(snapshot.theme);
+    }
+
+    if (snapshot.closeBehavior === 'tray' || snapshot.closeBehavior === 'quit') {
+      applyCloseBehavior(snapshot.closeBehavior);
     }
 
     state.exams = normalizeExams(snapshot.exams);
@@ -308,10 +344,12 @@
       var actions = document.createElement('div');
       actions.className = 'card-actions';
 
+      var exportBtn = createIconButton('导出 ' + exam.name, '导出', 'export', iconDownload());
       var editBtn = createIconButton('编辑 ' + exam.name, '编辑', 'edit', iconPencil());
       var deleteBtn = createIconButton('删除 ' + exam.name, '删除', 'delete', iconTrash());
       deleteBtn.classList.add('is-danger');
 
+      actions.appendChild(exportBtn);
       actions.appendChild(editBtn);
       actions.appendChild(deleteBtn);
       main.appendChild(actions);
@@ -430,7 +468,7 @@
       dom.fatalText.textContent = '无法连接应用主进程，请重新启动应用后重试。';
     }
 
-    [dom.btnCreateExam, dom.btnAbout, dom.btnCheckUpdate].forEach(function (btn) {
+    [dom.btnCreateExam, dom.btnImportExam, dom.btnAbout, dom.btnCheckUpdate].forEach(function (btn) {
       if (btn) {
         btn.disabled = true;
       }
@@ -506,6 +544,22 @@
     return svg;
   }
 
+  function iconDownload() {
+    var svg = createSvg();
+    addPath(svg, 'M12 4.4v10.4');
+    addPath(svg, 'M7.6 10.4L12 14.8l4.4-4.4');
+    addPath(svg, 'M4.8 19.4h14.4');
+    return svg;
+  }
+
+  function iconUpload() {
+    var svg = createSvg();
+    addPath(svg, 'M12 15.4V5');
+    addPath(svg, 'M7.6 9.4L12 5l4.4 4.4');
+    addPath(svg, 'M4.8 19.4h14.4');
+    return svg;
+  }
+
   /* =========================================================
      主题
      ========================================================= */
@@ -562,6 +616,61 @@
       })
       .then(function () {
         state.themeBusy = false;
+      });
+  }
+
+  /* =========================================================
+     关闭窗口行为
+     ========================================================= */
+
+  function applyCloseBehavior(value) {
+    state.closeBehavior = value === 'quit' ? 'quit' : 'tray';
+
+    [dom.closeTray, dom.closeQuit].forEach(function (btn) {
+      if (!btn) {
+        return;
+      }
+      var active = btn.dataset.closeValue === state.closeBehavior;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  }
+
+  function changeCloseBehavior(next) {
+    var target = next === 'quit' ? 'quit' : 'tray';
+
+    if (state.closeBusy || target === state.closeBehavior) {
+      return;
+    }
+
+    var previous = state.closeBehavior;
+    state.closeBusy = true;
+    applyCloseBehavior(target);
+
+    if (!api || typeof api.setCloseBehavior !== 'function') {
+      state.closeBusy = false;
+      return;
+    }
+
+    Promise.resolve()
+      .then(function () {
+        return api.setCloseBehavior(target);
+      })
+      .then(function (res) {
+        if (res && res.ok === false) {
+          throw new Error('set-close-behavior-failed');
+        }
+        if (res && (res.closeBehavior === 'tray' || res.closeBehavior === 'quit') && res.closeBehavior !== target) {
+          applyCloseBehavior(res.closeBehavior);
+        }
+        announce(target === 'quit' ? '关闭窗口时直接退出应用' : '关闭窗口时最小化到托盘');
+      })
+      .catch(function () {
+        applyCloseBehavior(previous);
+        toast('关闭行为设置失败，已恢复原设置', 'error');
+      })
+      .then(function () {
+        state.closeBusy = false;
       });
   }
 
@@ -640,6 +749,10 @@
       });
     }
 
+    if (dom.btnImportExam) {
+      dom.btnImportExam.addEventListener('click', handleImport);
+    }
+
     if (dom.examGrid) {
       dom.examGrid.addEventListener('click', handleGridClick);
     }
@@ -651,6 +764,16 @@
           return;
         }
         changeTheme(btn.dataset.themeValue);
+      });
+    }
+
+    if (dom.closeSegmented) {
+      dom.closeSegmented.addEventListener('click', function (event) {
+        var btn = closestElement(event.target, '[data-close-value]');
+        if (!btn) {
+          return;
+        }
+        changeCloseBehavior(btn.dataset.closeValue);
       });
     }
 
@@ -726,6 +849,8 @@
       openForm('edit', id);
     } else if (action === 'delete') {
       openConfirmDelete(id);
+    } else if (action === 'export') {
+      handleExport(id);
     }
   }
 
@@ -876,6 +1001,100 @@
           label.textContent = '进入考试';
         }
       });
+  }
+
+  /* =========================================================
+     导入 / 导出考试
+     ========================================================= */
+
+  function handleExport(id) {
+    if (state.exportingId) {
+      return;
+    }
+
+    if (!api || typeof api.exportExam !== 'function') {
+      toast('操作失败，请重试', 'error');
+      return;
+    }
+
+    state.exportingId = id;
+
+    Promise.resolve()
+      .then(function () {
+        return api.exportExam(id);
+      })
+      .then(function (res) {
+        if (res && res.cancelled) {
+          return;
+        }
+        if (res && res.ok) {
+          toast('已导出考试配置文件', 'info');
+          return;
+        }
+        toast(pickError(res), 'error');
+      })
+      .catch(function () {
+        toast('操作失败，请重试', 'error');
+      })
+      .then(function () {
+        state.exportingId = null;
+      });
+  }
+
+  function handleImport() {
+    if (state.importing) {
+      return;
+    }
+
+    if (!api || typeof api.importExam !== 'function') {
+      toast('操作失败，请重试', 'error');
+      return;
+    }
+
+    state.importing = true;
+
+    var label = dom.btnImportExam ? dom.btnImportExam.querySelector('span') : null;
+    if (dom.btnImportExam) {
+      dom.btnImportExam.disabled = true;
+    }
+    if (label) {
+      label.textContent = '正在导入…';
+    }
+
+    Promise.resolve()
+      .then(function () {
+        return api.importExam();
+      })
+      .then(function (res) {
+        if (res && res.cancelled) {
+          return;
+        }
+        if (res && res.ok) {
+          var status = res.status === 'updated' ? 'updated' : 'imported';
+          var name = typeof res.name === 'string' ? res.name : '';
+          return refreshState().then(function () {
+            toast(buildImportMessage(status, name), 'success');
+          });
+        }
+        toast(pickError(res), 'error');
+      })
+      .catch(function () {
+        toast('操作失败，请重试', 'error');
+      })
+      .then(function () {
+        state.importing = false;
+        if (dom.btnImportExam) {
+          dom.btnImportExam.disabled = false;
+        }
+        if (label) {
+          label.textContent = '导入考试';
+        }
+      });
+  }
+
+  function buildImportMessage(status, name) {
+    var suffix = name ? '「' + name + '」' : '';
+    return status === 'updated' ? '已覆盖更新考试' + suffix : '已导入考试' + suffix;
   }
 
   /* =========================================================

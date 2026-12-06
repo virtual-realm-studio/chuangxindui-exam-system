@@ -10,6 +10,7 @@ const {
   webContents: webContentsModule
 } = require('electron');
 const path = require('path');
+const fs = require('fs');
 const { spawnSync } = require('child_process');
 const store = require('./store');
 const { createExamWindow } = require('./exam-window');
@@ -37,6 +38,12 @@ const SIMULATE_ELEVATION_FAIL_ENV = 'EXAM_SIMULATE_ELEVATION_FAIL';
 // 关闭主界面与退出考试后的托盘提示
 const HIDDEN_NOTIFY_BODY = '应用已隐藏到系统托盘，双击托盘图标或右键托盘图标可重新打开';
 const EXAM_EXIT_NOTIFY_BODY = '已退出考试，应用仍在系统托盘运行，双击托盘图标或右键托盘图标可重新打开';
+
+// 考试配置文件（.cxdkh）导入导出
+const EXAM_FILE_EXT = '.cxdkh';
+const EXAM_FILE_MAX_BYTES = 256 * 1024;
+const EXAM_FILE_FILTER = [{ name: '创新队考试配置文件', extensions: ['cxdkh'] }];
+const IMPORT_EXAM_BLOCKED_BODY = '考试进行中，无法导入考试配置';
 
 const WINDOW_BACKGROUNDS = {
   light: '#f3f5fa',
@@ -250,12 +257,16 @@ function createHomeWindow() {
     event.preventDefault();
   });
 
-  // 关闭按钮 / Alt+F4：隐藏到托盘；托盘不可用或正在退出时放行
+  // 关闭按钮 / Alt+F4：按设置隐藏到托盘或退出；托盘不可用或正在退出时放行
   win.on('close', (event) => {
     if (isQuitting || !appTray) {
       return;
     }
     event.preventDefault();
+    if (store.getCloseBehavior() === 'quit') {
+      quitApp();
+      return;
+    }
     win.hide();
     appTray.notify(HIDDEN_NOTIFY_BODY);
   });
@@ -285,6 +296,32 @@ function sendNavigate(win, view) {
       return;
     }
     contents.send('home:navigate', view);
+  };
+
+  if (contents.isLoading()) {
+    contents.once('did-finish-load', deliver);
+    return;
+  }
+  deliver();
+}
+
+// 主界面未加载完时把消息挂到 did-finish-load 之后
+function sendToHome(channel, payload) {
+  const win = getHomeWindow();
+  if (!win) {
+    return;
+  }
+
+  const contents = win.webContents;
+  if (contents.isDestroyed()) {
+    return;
+  }
+
+  const deliver = () => {
+    if (contents.isDestroyed()) {
+      return;
+    }
+    contents.send(channel, payload);
   };
 
   if (contents.isLoading()) {
@@ -553,6 +590,280 @@ function buildUpdateOptions() {
 }
 
 /* =========================================================
+   考试配置导入 / 导出
+   ========================================================= */
+
+// 文件名安全化：替换 Windows 非法字符与控制字符，空名称回退，规避保留名
+function sanitizeFileName(name) {
+  const cleaned = String(name || '')
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
+    .trim();
+  const base = cleaned || '考试配置';
+  return /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(base) ? `_${base}` : base;
+}
+
+// 导出指定考试为 .cxdkh 配置文件
+async function exportExamConfig(id) {
+  const built = store.buildExportPayload(id);
+  if (!built || !built.ok) {
+    return built;
+  }
+
+  const parent = getHomeWindow();
+  const defaultPath = path.join(
+    app.getPath('documents'),
+    `${sanitizeFileName(built.payload.exam.name)}${EXAM_FILE_EXT}`
+  );
+  const options = {
+    title: '导出考试配置',
+    defaultPath,
+    filters: EXAM_FILE_FILTER,
+    properties: ['createDirectory', 'showOverwriteConfirmation']
+  };
+
+  let choice;
+  try {
+    choice = parent ? await dialog.showSaveDialog(parent, options) : await dialog.showSaveDialog(options);
+  } catch (err) {
+    console.warn('[main] 打开导出对话框失败：', err && err.message ? err.message : err);
+    return { ok: false, error: '保存文件失败，请检查磁盘或安全软件后重试' };
+  }
+
+  if (!choice || choice.canceled || !choice.filePath) {
+    return { cancelled: true };
+  }
+
+  // 用户未输入扩展名时自动补全
+  const file = choice.filePath.toLowerCase().endsWith(EXAM_FILE_EXT)
+    ? choice.filePath
+    : `${choice.filePath}${EXAM_FILE_EXT}`;
+
+  try {
+    fs.writeFileSync(file, JSON.stringify(built.payload, null, 2), 'utf8');
+  } catch (err) {
+    console.warn('[main] 写入考试配置失败：', err && err.message ? err.message : err);
+    return { ok: false, error: '保存文件失败，请检查磁盘或安全软件后重试' };
+  }
+
+  return { ok: true, path: file };
+}
+
+// 导入前的统一拦截：考试进行中或更新进行中
+function checkImportBlocked() {
+  if (getExamWindow()) {
+    if (appTray) {
+      appTray.notify(IMPORT_EXAM_BLOCKED_BODY);
+    }
+    focusExam();
+    return { ok: false, error: '考试进行中，请稍后再试' };
+  }
+  if (updateFlowActive) {
+    return { ok: false, error: '更新进行中，请稍后再试' };
+  }
+  return null;
+}
+
+// 读取并导入 .cxdkh 配置文件；冲突时询问覆盖或新建
+async function importExamFromFile(filePath) {
+  const blocked = checkImportBlocked();
+  if (blocked) {
+    return blocked;
+  }
+
+  const fail = (error) => {
+    showErrorDialog('无法导入考试配置', error);
+    return { ok: false, error };
+  };
+
+  if (!filePath) {
+    return fail('无法读取配置文件，请确认文件存在');
+  }
+
+  let stat;
+  try {
+    stat = fs.statSync(filePath);
+  } catch (err) {
+    return fail('无法读取配置文件，请确认文件存在');
+  }
+
+  if (!stat.isFile()) {
+    return fail('无法读取配置文件，请确认文件存在');
+  }
+
+  if (stat.size > EXAM_FILE_MAX_BYTES) {
+    return fail('配置文件超过 256 KB，无法导入');
+  }
+
+  let text;
+  try {
+    text = fs.readFileSync(filePath, 'utf8');
+  } catch (err) {
+    return fail('无法读取配置文件，请检查权限后重试');
+  }
+
+  const parsed = store.parseExamFile(text);
+  if (!parsed.ok) {
+    return fail(parsed.error);
+  }
+
+  const exam = parsed.exam;
+  const conflict = store.findConflict(exam.name, exam.url);
+  const options = conflict
+    ? {
+        type: 'warning',
+        title: '导入考试配置',
+        message: '已存在同名或同地址的考试',
+        detail: [
+          `已有考试：${conflict.name}`,
+          `已有地址：${conflict.url}`,
+          '',
+          '覆盖更新：保留原考试的位置与创建时间，仅更新名称、地址和图标。',
+          '新建副本：保留已有考试，另外新增一条导入的考试。'
+        ].join('\n'),
+        buttons: ['覆盖更新', '新建副本', '取消'],
+        defaultId: 0,
+        cancelId: 2,
+        noLink: true
+      }
+    : {
+        type: 'info',
+        title: '导入考试配置',
+        message: `是否导入考试「${exam.name}」？`,
+        detail: `网页地址：${exam.url}`,
+        buttons: ['导入', '取消'],
+        defaultId: 0,
+        cancelId: 1,
+        noLink: true
+      };
+
+  const parent = getHomeWindow();
+  let choice;
+  try {
+    choice = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options);
+  } catch (err) {
+    console.warn('[main] 显示导入确认框失败：', err && err.message ? err.message : err);
+    return { ok: false, error: '无法导入考试配置' };
+  }
+
+  if (!choice) {
+    return { cancelled: true };
+  }
+
+  const cancelId = options.cancelId;
+  if (choice.response === cancelId || (!conflict && choice.response !== 0)) {
+    return { cancelled: true };
+  }
+
+  const strategy = conflict && choice.response === 0 ? 'overwrite' : 'new';
+  const existingId = strategy === 'overwrite' ? conflict.id : undefined;
+
+  const result = store.importExam(exam, strategy, existingId);
+  if (!result || !result.ok) {
+    const error = result && result.error ? result.error : '无法导入考试配置';
+    showErrorDialog('无法导入考试配置', error);
+    return { ok: false, error };
+  }
+
+  const status = result.mode === 'overwrite' ? 'updated' : 'imported';
+  const name = exam.name;
+
+  sendToHome('home:import-result', { status, name });
+  showHomeWindow();
+  const home = getHomeWindow();
+  if (home) {
+    home.focus();
+  }
+
+  return { ok: true, status, name };
+}
+
+// 工具栏导入：先选择文件，再走统一导入流程
+async function pickAndImportExam() {
+  const blocked = checkImportBlocked();
+  if (blocked) {
+    return blocked;
+  }
+
+  const parent = getHomeWindow();
+  const options = {
+    title: '导入考试配置',
+    filters: EXAM_FILE_FILTER,
+    properties: ['openFile']
+  };
+
+  let choice;
+  try {
+    choice = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options);
+  } catch (err) {
+    console.warn('[main] 打开导入对话框失败：', err && err.message ? err.message : err);
+    return { ok: false, error: '无法导入考试配置' };
+  }
+
+  if (!choice || choice.canceled || !choice.filePaths || !choice.filePaths.length) {
+    return { cancelled: true };
+  }
+
+  return importExamFromFile(choice.filePaths[0]);
+}
+
+// 从命令行参数中提取第一个有效的 .cxdkh 文件路径
+function extractExamFile(argv) {
+  const args = Array.isArray(argv) ? argv : [];
+  for (const arg of args) {
+    if (typeof arg !== 'string' || !arg) {
+      continue;
+    }
+    if (!arg.toLowerCase().endsWith(EXAM_FILE_EXT)) {
+      continue;
+    }
+    try {
+      if (fs.existsSync(arg) && fs.statSync(arg).isFile()) {
+        return arg;
+      }
+    } catch (err) {
+      // 忽略无法访问的参数
+    }
+  }
+  return '';
+}
+
+// 待导入的配置文件：来自启动参数或第二实例
+let pendingExamFile = extractExamFile(process.argv.slice(1));
+
+// 主界面可见后执行待导入文件，避免对话框挂在隐藏窗口上
+function flushPendingExamFile() {
+  const file = pendingExamFile;
+  if (!file) {
+    return;
+  }
+
+  const win = getHomeWindow();
+  if (!win || !win.isVisible()) {
+    return;
+  }
+
+  pendingExamFile = '';
+  importExamFromFile(file).catch((err) => {
+    console.warn('[main] 导入考试配置失败：', err && err.message ? err.message : err);
+  });
+}
+
+// 登记待导入文件；主界面尚未显示时等它显示后再导入
+function queueExamFile(file) {
+  if (!file) {
+    return;
+  }
+
+  pendingExamFile = file;
+  const win = getHomeWindow();
+  if (win && !win.isVisible()) {
+    win.once('show', flushPendingExamFile);
+    return;
+  }
+  flushPendingExamFile();
+}
+
+/* =========================================================
    会话与权限
    ========================================================= */
 
@@ -684,6 +995,12 @@ function registerIpcHandlers() {
   );
 
   handleHome('home:about', () => showAboutDialog());
+
+  handleHome('home:set-close-behavior', (_event, value) => store.setCloseBehavior(value));
+
+  handleHome('home:export-exam', (_event, id) => exportExamConfig(id));
+
+  handleHome('home:import-exam', () => pickAndImportExam());
 }
 
 /* =========================================================
@@ -728,16 +1045,25 @@ app.on('activate', () => {
   handleSecondInstance();
 });
 
-// 第二实例：考试中聚焦考试窗口，更新中聚焦进度窗口，否则显示主界面
-function handleSecondInstance() {
+// 第二实例：考试中聚焦考试窗口，更新中聚焦进度窗口，否则显示主界面并导入附带文件
+function handleSecondInstance(_event, argv) {
+  const file = extractExamFile(Array.isArray(argv) ? argv.slice(1) : []);
+
   if (getExamWindow()) {
+    if (appTray) {
+      appTray.notify(IMPORT_EXAM_BLOCKED_BODY);
+    }
     focusExam();
     return;
   }
-  if (updateFlowActive && updateWindow.focusWindow()) {
+  if (updateFlowActive) {
+    updateWindow.focusWindow();
     return;
   }
   showHomeWindow();
+  if (file) {
+    queueExamFile(file);
+  }
 }
 
 if (ensureAdministrator()) {
@@ -754,6 +1080,10 @@ if (ensureAdministrator()) {
         configureSessionPermissions();
         registerIpcHandlers();
         createHomeWindow();
+        // 启动参数带入的配置文件：等主界面显示后再导入
+        if (pendingExamFile) {
+          queueExamFile(pendingExamFile);
+        }
         createAppTray();
         // 启动自动检查：内部延迟 5 秒且单次调度
         scheduleUpdateCheck(buildUpdateOptions());

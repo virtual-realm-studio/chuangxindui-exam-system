@@ -1,7 +1,7 @@
 {
   "name": "chuangxindui-exam-system",
   "productName": "创新队考试系统",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "main": "main.js",
   "author": "创新队",
   "license": "GNU Affero General Public License v3.0",
@@ -35,6 +35,14 @@
       "exam-window.js",
       "store.js",
       "tray.js"
+    ],
+    "fileAssociations": [
+      {
+        "ext": "cxdkh",
+        "name": "创新队考试配置",
+        "description": "创新队考试系统考试配置文件",
+        "role": "Editor"
+      }
     ],
     "publish": [
       {

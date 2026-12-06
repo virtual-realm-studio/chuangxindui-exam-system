@@ -49,13 +49,23 @@
             <h2 class="section-title">我的考试</h2>
             <span class="count-badge" id="examCount" aria-live="polite" aria-atomic="true">共 0 个考试</span>
           </div>
-          <button type="button" class="btn btn-primary" id="btnCreateExam">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true">
-              <path d="M12 5v14"></path>
-              <path d="M5 12h14"></path>
-            </svg>
-            <span>新建考试</span>
-          </button>
+          <div class="toolbar-actions">
+            <button type="button" class="btn btn-secondary" id="btnImportExam">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true">
+                <path d="M12 15.4V4.4"></path>
+                <path d="M7.6 8.4L12 4l4.4 4.4"></path>
+                <path d="M4.6 15v3.2a1.6 1.6 0 0 0 1.6 1.6h11.6a1.6 1.6 0 0 0 1.6-1.6V15"></path>
+              </svg>
+              <span>导入考试</span>
+            </button>
+            <button type="button" class="btn btn-primary" id="btnCreateExam">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true">
+                <path d="M12 5v14"></path>
+                <path d="M5 12h14"></path>
+              </svg>
+              <span>新建考试</span>
+            </button>
+          </div>
         </div>
 
         <section class="exam-grid" id="examGrid" aria-label="考试列表"></section>
@@ -123,6 +133,33 @@
 
           <section class="setting-card">
             <div class="setting-meta">
+              <h3>关闭窗口</h3>
+              <p>关闭主界面时隐藏到系统托盘，或直接退出应用。考试中按 Alt+F4 仍只退出考试。</p>
+            </div>
+            <div class="setting-control">
+              <div class="segmented segmented-close" id="closeSegmented" role="group" aria-label="关闭窗口行为">
+                <button type="button" class="segment is-active" id="closeTray" data-close-value="tray" aria-pressed="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true">
+                    <rect x="2.8" y="4.2" width="18.4" height="12.6" rx="2.2"></rect>
+                    <path d="M12 7.6v5"></path>
+                    <path d="M9.8 10.6L12 12.8l2.2-2.2"></path>
+                    <path d="M8.6 20.4h6.8"></path>
+                  </svg>
+                  <span>最小化到托盘</span>
+                </button>
+                <button type="button" class="segment" id="closeQuit" data-close-value="quit" aria-pressed="false">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true">
+                    <path d="M12 3.6v7"></path>
+                    <path d="M17.4 6.4a7.8 7.8 0 1 1-10.8 0"></path>
+                  </svg>
+                  <span>直接关闭并退出</span>
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <section class="setting-card">
+            <div class="setting-meta">
               <h3>更新</h3>
               <p id="updateVersion">检查是否有新版本可用。</p>
               <p class="status-line" id="updateResult" role="status" hidden></p>
@@ -148,7 +185,7 @@
             </div>
           </section>
 
-          <p class="settings-foot">退出应用请使用系统托盘图标的右键菜单。</p>
+          <p class="settings-foot">关闭主界面的行为可在上方选择；考试中退出考试不会关闭应用。</p>
         </div>
       </section>
     </main>
