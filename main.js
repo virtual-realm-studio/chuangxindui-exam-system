@@ -1,8 +1,21 @@
-const { app, BrowserWindow, Menu, shell, session, globalShortcut, dialog, desktopCapturer, webContents: webContentsModule } = require('electron');
+const {
+  app,
+  BrowserWindow,
+  Menu,
+  session,
+  dialog,
+  desktopCapturer,
+  ipcMain,
+  nativeTheme,
+  webContents: webContentsModule
+} = require('electron');
 const path = require('path');
-const fs = require('fs');
-const { spawn, spawnSync } = require('child_process');
-const { scheduleUpdateCheck } = require('./updater');
+const { spawnSync } = require('child_process');
+const store = require('./store');
+const { createExamWindow } = require('./exam-window');
+const { createTray } = require('./tray');
+const { scheduleUpdateCheck, checkForUpdatesNow } = require('./updater');
+const updateWindow = require('./update-window');
 
 // 默认移除远程调试端口，除非显式允许（考试环境禁止调试）
 const ALLOW_REMOTE_DEBUG_ENV = 'EXAM_ALLOW_REMOTE_DEBUG';
@@ -11,12 +24,24 @@ if (process.env[ALLOW_REMOTE_DEBUG_ENV] !== '1') {
 }
 
 const APP_NAME = '创新队考试系统';
-const APP_URL = 'https://kh.cxdx.dpdns.org/';
-const ALLOWED_HOST = 'kh.cxdx.dpdns.org';
+const APP_USER_MODEL_ID = 'org.cxdx.kh';
+
+const ICON_FILE = path.join(__dirname, 'favicon.ico');
+const HOME_FILE = path.join(__dirname, 'home.html');
+const HOME_PRELOAD_FILE = path.join(__dirname, 'home-preload.js');
 
 const ELEVATED_FLAG = '--elevated';
 const FORCE_ELEVATION_ENV = 'EXAM_FORCE_ELEVATION';
 const SIMULATE_ELEVATION_FAIL_ENV = 'EXAM_SIMULATE_ELEVATION_FAIL';
+
+// 关闭主界面与退出考试后的托盘提示
+const HIDDEN_NOTIFY_BODY = '应用已隐藏到系统托盘，双击托盘图标或右键托盘图标可重新打开';
+const EXAM_EXIT_NOTIFY_BODY = '已退出考试，应用仍在系统托盘运行，双击托盘图标或右键托盘图标可重新打开';
+
+const WINDOW_BACKGROUNDS = {
+  light: '#f3f5fa',
+  dark: '#121821'
+};
 
 // 通过令牌完整性级别判断是否已是管理员；失败时回退到 PowerShell 主体身份检测
 function isRunningAsAdmin() {
@@ -152,131 +177,409 @@ function ensureAdministrator() {
   return false;
 }
 
-const POPUP_WINDOW_OPTIONS = {
-  width: 1024,
-  height: 720,
-  show: true,
-  autoHideMenuBar: true,
-  title: APP_NAME,
-  icon: path.join(__dirname, 'favicon.ico'),
-  webPreferences: {
-    devTools: false,
-    nodeIntegration: false,
-    contextIsolation: true,
-    sandbox: true,
-    webviewTag: false,
-    preload: path.join(__dirname, 'preload.js')
-  }
-};
-
 app.setName(APP_NAME);
 Menu.setApplicationMenu(null);
+app.setAppUserModelId(APP_USER_MODEL_ID);
 
-let mainWindow = null;
+let homeWindow = null;
+let examWindow = null;
+let appTray = null;
+let isQuitting = false;
 let updateFlowActive = false;
 
-// 更新流程进行中：主窗口已关闭、进度窗口可能还没创建，禁止因“所有窗口关闭”退出应用
+function isUsable(win) {
+  return Boolean(win) && !win.isDestroyed();
+}
+
+function getHomeWindow() {
+  return isUsable(homeWindow) ? homeWindow : null;
+}
+
+function getExamWindow() {
+  return isUsable(examWindow) ? examWindow : null;
+}
+
+/* =========================================================
+   主界面窗口
+   ========================================================= */
+
+// 主界面：普通窗口，无键盘锁定、无置顶巡检
+function createHomeWindow() {
+  const theme = store.getTheme();
+  const win = new BrowserWindow({
+    width: 1100,
+    height: 720,
+    minWidth: 900,
+    minHeight: 600,
+    show: false,
+    autoHideMenuBar: true,
+    title: APP_NAME,
+    icon: ICON_FILE,
+    backgroundColor: WINDOW_BACKGROUNDS[theme] || WINDOW_BACKGROUNDS.light,
+    webPreferences: {
+      devTools: false,
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      webviewTag: false,
+      preload: HOME_PRELOAD_FILE
+    }
+  });
+
+  homeWindow = win;
+  win.setMenuBarVisibility(false);
+  // 保持允许截屏与屏幕共享
+  win.setContentProtection(false);
+
+  win.on('page-title-updated', (event) => {
+    event.preventDefault();
+    win.setTitle(APP_NAME);
+  });
+
+  win.once('ready-to-show', () => {
+    if (win.isDestroyed()) {
+      return;
+    }
+    win.show();
+  });
+
+  // 主界面只显示本地页面，禁止新窗口与页面跳转
+  const { webContents } = win;
+  webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  webContents.on('will-navigate', (event) => {
+    event.preventDefault();
+  });
+
+  // 关闭按钮 / Alt+F4：隐藏到托盘；托盘不可用或正在退出时放行
+  win.on('close', (event) => {
+    if (isQuitting || !appTray) {
+      return;
+    }
+    event.preventDefault();
+    win.hide();
+    appTray.notify(HIDDEN_NOTIFY_BODY);
+  });
+
+  win.on('closed', () => {
+    if (homeWindow === win) {
+      homeWindow = null;
+    }
+  });
+
+  win.loadFile(HOME_FILE).catch((err) => {
+    console.warn('[main] 加载主界面失败：', err && err.message ? err.message : err);
+  });
+
+  return win;
+}
+
+// 主界面未加载完时把导航指令挂到 did-finish-load 之后
+function sendNavigate(win, view) {
+  const contents = win && !win.isDestroyed() ? win.webContents : null;
+  if (!contents || contents.isDestroyed()) {
+    return;
+  }
+
+  const deliver = () => {
+    if (contents.isDestroyed()) {
+      return;
+    }
+    contents.send('home:navigate', view);
+  };
+
+  if (contents.isLoading()) {
+    contents.once('did-finish-load', deliver);
+    return;
+  }
+  deliver();
+}
+
+function showHomeWindow(view) {
+  let win = getHomeWindow();
+
+  if (win) {
+    if (win.isMinimized()) {
+      win.restore();
+    }
+    win.show();
+    win.focus();
+  } else {
+    // 新建窗口由 ready-to-show 负责显示，避免页面未就绪时闪白
+    win = createHomeWindow();
+  }
+
+  if (view) {
+    sendNavigate(win, view);
+  }
+}
+
+/* =========================================================
+   托盘
+   ========================================================= */
+
+function focusExam() {
+  const win = getExamWindow();
+  if (!win) {
+    return;
+  }
+  // 不强制全屏：F11 退出全屏后的状态需要保留
+  win.show();
+  win.focus();
+}
+
+function openApp() {
+  if (getExamWindow()) {
+    focusExam();
+    return;
+  }
+  if (updateFlowActive && updateWindow.focusWindow()) {
+    return;
+  }
+  showHomeWindow();
+}
+
+function openSettings() {
+  if (updateFlowActive && updateWindow.focusWindow()) {
+    return;
+  }
+  if (getExamWindow()) {
+    focusExam();
+    return;
+  }
+  showHomeWindow('settings');
+}
+
+function quitApp() {
+  isQuitting = true;
+
+  if (appTray) {
+    appTray.destroy();
+  }
+
+  const exam = getExamWindow();
+  if (exam) {
+    exam.destroy();
+  }
+
+  const home = getHomeWindow();
+  if (home) {
+    home.destroy();
+  }
+
+  app.quit();
+}
+
+function createAppTray() {
+  try {
+    appTray = createTray({ openApp, openSettings, quitApp, focusExam });
+    appTray.setExamMode(false);
+  } catch (err) {
+    // 托盘不可用时主界面关闭不再隐藏，避免应用无法找回
+    console.warn('[main] 创建托盘失败：', err && err.message ? err.message : err);
+    appTray = null;
+  }
+}
+
+/* =========================================================
+   进入 / 退出考试
+   ========================================================= */
+
+function showErrorDialog(message, detail) {
+  const parent = getHomeWindow();
+  const options = {
+    type: 'error',
+    title: APP_NAME,
+    message,
+    detail: detail || '',
+    buttons: ['确定'],
+    defaultId: 0,
+    noLink: true
+  };
+  const request = parent ? dialog.showMessageBox(parent, options) : dialog.showMessageBox(options);
+  request.catch(() => {});
+}
+
+function onExamClosed() {
+  examWindow = null;
+
+  if (appTray) {
+    appTray.setExamMode(false);
+  }
+
+  if (isQuitting) {
+    return;
+  }
+
+  // 托盘不可用时不做隐藏，直接显示主界面，保证应用仍可使用
+  if (!appTray) {
+    showHomeWindow();
+    return;
+  }
+
+  // 退出考试后主界面保持隐藏，只能从托盘重新打开
+  const home = getHomeWindow();
+  if (home && home.isVisible()) {
+    home.hide();
+  }
+
+  appTray.notify(EXAM_EXIT_NOTIFY_BODY);
+}
+
+async function startExam(id) {
+  const exam = store.listExams().find((item) => item.id === id);
+  if (!exam) {
+    return { ok: false, error: '考试不存在' };
+  }
+
+  if (getExamWindow()) {
+    focusExam();
+    return { ok: true };
+  }
+
+  if (updateFlowActive) {
+    return { ok: false, error: '更新进行中，请稍后再试' };
+  }
+
+  const parent = getHomeWindow();
+  const options = {
+    type: 'info',
+    title: '进入考试',
+    message: `即将进入考试「${exam.name}」`,
+    detail: [
+      '考试期间将全屏并启用键盘锁定：',
+      '· 按 Alt+F4 退出考试',
+      '· 按 F11 切换全屏 / 退出全屏',
+      '',
+      '退出考试不会关闭应用，而是隐藏到系统托盘，可通过托盘图标重新打开。'
+    ].join('\n'),
+    buttons: ['进入考试', '取消'],
+    defaultId: 0,
+    cancelId: 1,
+    noLink: true
+  };
+
+  let choice;
+  try {
+    choice = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options);
+  } catch (err) {
+    return { ok: false, error: '无法进入考试' };
+  }
+
+  if (!choice || choice.response !== 0) {
+    return { ok: false, cancelled: true };
+  }
+
+  // 确认框停留期间状态可能已变化：退出、更新启动或已存在考试窗口，均不再创建
+  if (isQuitting) {
+    return { ok: false, cancelled: true };
+  }
+
+  if (updateFlowActive) {
+    return { ok: false, error: '更新进行中，请稍后再试' };
+  }
+
+  if (getExamWindow()) {
+    focusExam();
+    return { ok: true };
+  }
+
+  try {
+    const home = getHomeWindow();
+    if (home) {
+      home.hide();
+    }
+
+    const win = createExamWindow(exam);
+    examWindow = win;
+    win.on('closed', onExamClosed);
+
+    if (appTray) {
+      appTray.setExamMode(true);
+    }
+
+    return { ok: true };
+  } catch (err) {
+    console.warn('[main] 创建考试窗口失败：', err && err.message ? err.message : err);
+    showHomeWindow();
+    showErrorDialog('无法进入考试', err && err.message ? err.message : String(err));
+    return { ok: false, error: '无法启动考试窗口' };
+  }
+}
+
+/* =========================================================
+   更新流程接线
+   ========================================================= */
+
+// 更新流程进行中：即使所有窗口都关闭也不退出应用
 function setUpdateFlowActive(active) {
   updateFlowActive = Boolean(active);
 }
 
-const popupWindows = new Set();
-
-let guardProcess = null;
-let guardFallbackTimer = null;
-let guardEnabled = false;
-
-function isAllowedUrl(rawUrl) {
-  try {
-    const parsed = new URL(rawUrl);
-    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname === ALLOWED_HOST;
-  } catch (err) {
-    return false;
+function hideMainWindow() {
+  // 应用退出过程中不再操作主界面
+  if (isQuitting) {
+    return;
+  }
+  const home = getHomeWindow();
+  if (home) {
+    home.hide();
   }
 }
 
-function isExternalHttpUrl(rawUrl) {
-  try {
-    const parsed = new URL(rawUrl);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
-  } catch (err) {
-    return false;
+function restoreMainWindow() {
+  if (isQuitting) {
+    return;
   }
-}
-
-// 考试系统自身弹窗：允许同站点页面与 about:blank 在程序内打开
-function isInternalPopupUrl(rawUrl) {
-  return rawUrl === 'about:blank' || isAllowedUrl(rawUrl);
-}
-
-// 主窗口处于全屏即视为考试锁定状态
-function isExamLocked() {
-  return Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFullScreen());
-}
-
-// 注入页面主世界的剪贴板加固脚本
-const PAGE_HARDENING_SCRIPT = `(() => {
-  try {
-    Object.defineProperty(Navigator.prototype, 'clipboard', {
-      configurable: true,
-      get: () => undefined
-    });
-  } catch (err) {
-    try {
-      Object.defineProperty(navigator, 'clipboard', {
-        configurable: true,
-        get: () => undefined
-      });
-    } catch (err2) {}
+  const home = getHomeWindow();
+  if (!home) {
+    createHomeWindow();
+    return;
   }
-  try {
-    const originalExecCommand = document.execCommand.bind(document);
-    document.execCommand = (command, ...args) => {
-      const name = String(command || '').toLowerCase();
-      if (name === 'copy' || name === 'cut' || name === 'paste' || name === 'selectall') {
-        return false;
-      }
-      return originalExecCommand(command, ...args);
-    };
-  } catch (err) {}
-})();`;
-
-function injectPageHardening(webContents) {
-  webContents.executeJavaScript(PAGE_HARDENING_SCRIPT).catch(() => {});
+  if (home.isMinimized()) {
+    home.restore();
+  }
+  home.show();
+  home.focus();
 }
 
-// 仅放行应用自身窗口的屏幕共享，其余权限一律拒绝
-const SCREEN_SHARE_PERMISSIONS = new Set(['display-capture', 'screen-capture']);
+function buildUpdateOptions() {
+  return {
+    isBlocked: () => Boolean(getExamWindow()) || updateFlowActive,
+    getWindow: () => homeWindow,
+    hideMainWindow,
+    restoreMainWindow,
+    setUpdateFlowActive
+  };
+}
+
+/* =========================================================
+   会话与权限
+   ========================================================= */
 
 function isAppWindowContents(contents) {
   if (!contents || contents.isDestroyed()) {
     return false;
   }
-  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents === contents) {
+  const home = getHomeWindow();
+  if (home && home.webContents === contents) {
     return true;
   }
-  for (const popup of popupWindows) {
-    if (!popup.isDestroyed() && popup.webContents === contents) {
-      return true;
-    }
+  const exam = getExamWindow();
+  if (exam && exam.webContents === contents) {
+    return true;
   }
   return false;
 }
 
-function isScreenShareAllowed(contents, permission) {
-  return SCREEN_SHARE_PERMISSIONS.has(permission) && isAppWindowContents(contents);
-}
-
+// 麦克风、摄像头、地理位置等权限全部放行；屏幕共享仍自动选择屏幕
 function configureSessionPermissions() {
   const defaultSession = session.defaultSession;
 
-  defaultSession.setPermissionRequestHandler((contents, permission, callback) => {
-    callback(isScreenShareAllowed(contents, permission));
+  defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => {
+    callback(true);
   });
-  defaultSession.setPermissionCheckHandler((contents, permission) => {
-    return isScreenShareAllowed(contents, permission);
-  });
-  defaultSession.setDevicePermissionHandler(() => false);
+  defaultSession.setPermissionCheckHandler(() => true);
+  defaultSession.setDevicePermissionHandler(() => true);
   defaultSession.setDisplayMediaRequestHandler((request, callback) => {
     const requester = request.frame ? webContentsModule.fromFrame(request.frame) : null;
     if (!isAppWindowContents(requester)) {
@@ -296,485 +599,96 @@ function configureSessionPermissions() {
   });
 }
 
-const MODIFIER_KEYS = new Set(['control', 'shift', 'alt', 'meta', 'altgraph', 'capslock']);
+/* =========================================================
+   IPC
+   ========================================================= */
 
-function isAllowedInput(input) {
-  const key = (input.key || '').toLowerCase();
-  const { control: ctrl, alt, shift, meta } = input;
+const INVALID_REQUEST = { ok: false, error: '无效请求' };
 
-  // 修饰键本身放行，保证输入法与组合键切换可识别
-  if (MODIFIER_KEYS.has(key)) {
-    return true;
-  }
-
-  // Alt+F4 关闭应用
-  if (alt && !ctrl && !meta && key === 'f4') {
-    return true;
-  }
-
-  // F11 全屏切换、F5 刷新
-  if (!ctrl && !alt && !meta && (key === 'f11' || key === 'f5')) {
-    return true;
-  }
-
-  // Ctrl+R 刷新
-  if (ctrl && !alt && !meta && key === 'r') {
-    return true;
-  }
-
-  // Ctrl+Space 输入法切换
-  if (ctrl && !alt && !meta && (key === ' ' || input.code === 'Space')) {
-    return true;
-  }
-
-  // 无 Ctrl/Alt/Win 的普通输入（字母、数字、中文、方向键、Tab、Enter、编辑键等）
-  if (!ctrl && !alt && !meta) {
-    // Shift+Insert / Shift+Delete 等编辑快捷键不在白名单
-    if (shift && (key === 'insert' || key === 'delete')) {
-      return false;
-    }
-    // F1–F12 仅放行 F5、F11
-    if (/^f\d{1,2}$/.test(key)) {
-      return false;
-    }
-    return true;
-  }
-
-  return false;
+function isHomeSender(event) {
+  const home = getHomeWindow();
+  return Boolean(home && event && event.sender === home.webContents);
 }
 
-const SYSTEM_SHORTCUT_GUARDS = ['Alt+Space'];
-
-function registerSystemShortcutGuards() {
-  for (const accelerator of SYSTEM_SHORTCUT_GUARDS) {
-    globalShortcut.register(accelerator, () => {});
-  }
+// 统一校验来源窗口，非主界面发起的请求一律拒绝
+function handleHome(channel, handler, invalidResponse) {
+  ipcMain.handle(channel, (event, ...args) => {
+    if (!isHomeSender(event)) {
+      return typeof invalidResponse === 'function' ? invalidResponse() : { ...INVALID_REQUEST };
+    }
+    return handler(event, ...args);
+  });
 }
 
-function unregisterSystemShortcutGuards() {
-  for (const accelerator of SYSTEM_SHORTCUT_GUARDS) {
-    globalShortcut.unregister(accelerator);
-  }
-}
+async function showAboutDialog() {
+  const detail = [
+    `版本：${app.getVersion()}`,
+    `Electron：${process.versions.electron}`,
+    `Chromium：${process.versions.chrome}`,
+    `V8：${process.versions.v8}`,
+    `Node.js：${process.versions.node}`
+  ].join('\n');
 
-function resolveGuardScript() {
-  const candidates = [
-    path.join(__dirname, 'resources', 'topmost-guard.ps1'),
-    path.join(process.resourcesPath, 'topmost-guard.ps1')
-  ];
-  for (const candidate of candidates) {
-    if (fs.existsSync(candidate)) {
-      return candidate;
-    }
-  }
-  return candidates[0];
-}
-
-function getNativeHandle(win) {
-  const handleBuffer = win.getNativeWindowHandle();
-  if (handleBuffer.length >= 8) {
-    return handleBuffer.readBigUInt64LE(0).toString();
-  }
-  return handleBuffer.readUInt32LE(0).toString();
-}
-
-function startFallbackLoop(win) {
-  if (guardFallbackTimer) {
-    return;
-  }
-  guardFallbackTimer = setInterval(() => {
-    if (!win || win.isDestroyed() || !win.isFullScreen()) {
-      return;
-    }
-    try {
-      win.setAlwaysOnTop(true, 'screen-saver');
-      win.moveTop();
-      if (!win.isFocused()) {
-        win.show();
-        win.focus();
-      }
-    } catch (err) {
-      // 忽略单次兜底失败
-    }
-  }, 300);
-}
-
-function stopTopmostGuard(win) {
-  guardEnabled = false;
-
-  const child = guardProcess;
-  guardProcess = null;
-  if (child) {
-    try {
-      child.kill();
-    } catch (err) {
-      // 子进程可能已退出
-    }
-  }
-
-  if (guardFallbackTimer) {
-    clearInterval(guardFallbackTimer);
-    guardFallbackTimer = null;
-  }
-
-  if (win && !win.isDestroyed()) {
-    try {
-      win.setAlwaysOnTop(false);
-    } catch (err) {
-      // 忽略
-    }
-  }
-}
-
-function startTopmostGuard(win) {
-  if (!win || win.isDestroyed()) {
-    return;
-  }
-
-  // ready-to-show 与 enter-full-screen 可能连续触发，避免重复启动巡检进程
-  if (guardEnabled && guardProcess && guardProcess.exitCode === null && !guardProcess.killed) {
-    try {
-      win.setAlwaysOnTop(true, 'screen-saver');
-    } catch (err) {
-      // 忽略
-    }
-    return;
-  }
-
-  stopTopmostGuard(win);
-
-  guardEnabled = true;
-
-  try {
-    win.setAlwaysOnTop(true, 'screen-saver');
-  } catch (err) {
-    // 忽略
-  }
-
-  const scriptPath = resolveGuardScript();
-  if (!fs.existsSync(scriptPath)) {
-    startFallbackLoop(win);
-    return;
-  }
-
-  let handle;
-  try {
-    handle = getNativeHandle(win);
-  } catch (err) {
-    startFallbackLoop(win);
-    return;
-  }
-
-  let child = null;
-  try {
-    child = spawn('powershell.exe', [
-      '-NoProfile',
-      '-NonInteractive',
-      '-ExecutionPolicy',
-      'Bypass',
-      '-WindowStyle',
-      'Hidden',
-      '-File',
-      scriptPath,
-      '-AppPid',
-      String(process.pid),
-      '-AppHwnd',
-      handle,
-      '-IntervalMs',
-      '200'
-    ], {
-      windowsHide: true,
-      stdio: 'ignore'
-    });
-  } catch (err) {
-    startFallbackLoop(win);
-    return;
-  }
-
-  guardProcess = child;
-
-  const handleGuardFailure = () => {
-    // 已被新守卫替换或已主动停止时不处理
-    if (guardProcess !== child) {
-      return;
-    }
-    guardProcess = null;
-    if (guardEnabled && !win.isDestroyed() && win.isFullScreen()) {
-      startFallbackLoop(win);
-    }
+  const options = {
+    type: 'info',
+    title: '关于',
+    message: APP_NAME,
+    detail,
+    buttons: ['确定'],
+    defaultId: 0,
+    noLink: true
   };
 
-  child.on('error', handleGuardFailure);
-  child.on('exit', handleGuardFailure);
-}
-
-function attachPopupHandlers(popup) {
-  popupWindows.add(popup);
-  popup.setMenuBarVisibility(false);
-  popup.setContentProtection(false);
-
-  popup.on('page-title-updated', (event) => {
-    event.preventDefault();
-    popup.setTitle(APP_NAME);
-  });
-
-  popup.on('closed', () => {
-    popupWindows.delete(popup);
-  });
-
-  const { webContents } = popup;
-
-  webContents.on('context-menu', (event) => {
-    event.preventDefault();
-  });
-
-  webContents.on('dom-ready', () => {
-    injectPageHardening(webContents);
-  });
-
-  webContents.setWindowOpenHandler(({ url }) => {
-    if (isExamLocked()) {
-      return { action: 'deny' };
-    }
-    if (isInternalPopupUrl(url)) {
-      return { action: 'allow', overrideBrowserWindowOptions: POPUP_WINDOW_OPTIONS };
-    }
-    if (isExternalHttpUrl(url)) {
-      shell.openExternal(url);
-    }
-    return { action: 'deny' };
-  });
-
-  webContents.on('will-navigate', (event, url) => {
-    if (isInternalPopupUrl(url)) {
-      return;
-    }
-    event.preventDefault();
-    if (!isExamLocked() && isExternalHttpUrl(url)) {
-      shell.openExternal(url);
-    }
-  });
-
-  webContents.on('did-create-window', setupPopupWindow);
-}
-
-function setupPopupWindow(popup) {
-  attachPopupHandlers(popup);
-  if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isFullScreen()) {
-    return;
-  }
+  const parent = getHomeWindow();
   try {
-    popup.setAlwaysOnTop(true, 'screen-saver');
-    popup.moveTop();
-  } catch (err) {
-    // 忽略
-  }
-}
-
-function createWindow() {
-  const win = new BrowserWindow({
-    width: 1280,
-    height: 800,
-    show: false,
-    fullscreen: true,
-    autoHideMenuBar: true,
-    title: APP_NAME,
-    icon: path.join(__dirname, 'favicon.ico'),
-    webPreferences: {
-      devTools: false,
-      nodeIntegration: false,
-      contextIsolation: true,
-      sandbox: true,
-      webviewTag: false,
-      preload: path.join(__dirname, 'preload.js')
-    }
-  });
-
-  mainWindow = win;
-  win.setMenuBarVisibility(false);
-  win.setContentProtection(false);
-
-  win.on('system-context-menu', (event) => {
-    event.preventDefault();
-  });
-
-  win.on('focus', registerSystemShortcutGuards);
-  win.on('blur', () => {
-    unregisterSystemShortcutGuards();
-  });
-
-  let fullScreenIntent = true;
-
-  function toggleFullScreen() {
-    fullScreenIntent = !fullScreenIntent;
-    if (fullScreenIntent) {
-      win.setFullScreen(true);
+    if (parent) {
+      await dialog.showMessageBox(parent, options);
     } else {
-      win.once('leave-full-screen', () => {
-        if (!win.isDestroyed() && !fullScreenIntent) {
-          win.maximize();
-        }
-      });
-      win.setFullScreen(false);
+      await dialog.showMessageBox(options);
     }
+  } catch (err) {
+    console.warn('[main] 显示关于对话框失败：', err && err.message ? err.message : err);
   }
 
-  win.once('ready-to-show', () => {
-    win.show();
-    win.setFullScreen(true);
-    startTopmostGuard(win);
-    scheduleUpdateCheck({
-      getWindow: () => mainWindow,
-      stopGuard: () => stopTopmostGuard(mainWindow),
-      closeExamWindow: () => new Promise((resolve) => {
-        const win = mainWindow;
-        if (!win || win.isDestroyed()) {
-          mainWindow = null;
-          resolve();
-          return;
-        }
-        let settled = false;
-        const finish = () => {
-          if (settled) {
-            return;
-          }
-          settled = true;
-          resolve();
-        };
-        win.once('closed', finish);
-        try {
-          win.close();
-        } catch (err) {
-          // 忽略关闭失败，交给下面的强制销毁兜底
-        }
-        setTimeout(() => {
-          if (!win.isDestroyed()) {
-            try {
-              win.destroy();
-            } catch (err) {
-              // 忽略销毁失败
-            }
-          }
-          finish();
-        }, 1500);
-      }),
-      reopenExamWindow: () => {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          return;
-        }
-        mainWindow = null;
-        createWindow();
-      },
-      setUpdateFlowActive
-    });
-    if (win.isFocused()) {
-      registerSystemShortcutGuards();
-    }
-  });
-
-  win.on('enter-full-screen', () => {
-    startTopmostGuard(win);
-  });
-
-  win.on('leave-full-screen', () => {
-    stopTopmostGuard(win);
-    // 退出全屏后取消自身弹窗的置顶，恢复普通窗口行为
-    for (const popup of popupWindows) {
-      if (!popup.isDestroyed()) {
-        try {
-          popup.setAlwaysOnTop(false);
-        } catch (err) {
-          // 忽略
-        }
-      }
-    }
-  });
-
-  win.on('page-title-updated', (event) => {
-    event.preventDefault();
-    win.setTitle(APP_NAME);
-  });
-
-  win.on('closed', () => {
-    stopTopmostGuard(win);
-    unregisterSystemShortcutGuards();
-    for (const popup of popupWindows) {
-      if (!popup.isDestroyed()) {
-        popup.close();
-      }
-    }
-    popupWindows.clear();
-    if (mainWindow === win) {
-      mainWindow = null;
-    }
-  });
-
-  const { webContents } = win;
-
-  webContents.on('before-input-event', (event, input) => {
-    if (input.type !== 'keyDown') {
-      return;
-    }
-
-    // 窗口失焦时不拦截，其他程序键盘操作保持正常
-    if (!win.isFocused()) {
-      return;
-    }
-
-    const key = (input.key || '').toLowerCase();
-
-    if (!isAllowedInput(input)) {
-      event.preventDefault();
-      return;
-    }
-
-    if (key === 'f11') {
-      event.preventDefault();
-      toggleFullScreen();
-    } else if ((!input.control && key === 'f5') || (input.control && key === 'r')) {
-      event.preventDefault();
-      webContents.reload();
-    } else if (input.alt && !input.control && !input.meta && key === 'f4') {
-      event.preventDefault();
-      win.close();
-    }
-  });
-
-  webContents.on('context-menu', (event) => {
-    event.preventDefault();
-  });
-
-  webContents.on('dom-ready', () => {
-    injectPageHardening(webContents);
-  });
-
-  webContents.setWindowOpenHandler(({ url }) => {
-    if (isExamLocked()) {
-      return { action: 'deny' };
-    }
-    if (isInternalPopupUrl(url)) {
-      return { action: 'allow', overrideBrowserWindowOptions: POPUP_WINDOW_OPTIONS };
-    }
-    if (isExternalHttpUrl(url)) {
-      shell.openExternal(url);
-    }
-    return { action: 'deny' };
-  });
-
-  webContents.on('did-create-window', setupPopupWindow);
-
-  webContents.on('will-navigate', (event, url) => {
-    if (isAllowedUrl(url)) {
-      return;
-    }
-    event.preventDefault();
-    if (!isExamLocked() && isExternalHttpUrl(url)) {
-      shell.openExternal(url);
-    }
-  });
-
-  win.loadURL(APP_URL);
+  return { ok: true };
 }
+
+function registerIpcHandlers() {
+  handleHome('home:get-state', () => store.getState());
+
+  handleHome('home:create-exam', (_event, payload) => store.addExam(payload));
+
+  handleHome('home:update-exam', (_event, id, payload) => store.updateExam(id, payload));
+
+  handleHome('home:delete-exam', (_event, id) => store.removeExam(id));
+
+  handleHome('home:start-exam', (_event, id) => startExam(id));
+
+  handleHome('home:set-theme', (_event, theme) => {
+    const result = store.setTheme(theme);
+    if (result && result.ok) {
+      nativeTheme.themeSource = result.theme;
+      // 同步主界面底色，避免切换后窗口背景与新主题不一致而闪白
+      const home = getHomeWindow();
+      if (home) {
+        home.setBackgroundColor(WINDOW_BACKGROUNDS[result.theme] || WINDOW_BACKGROUNDS.light);
+      }
+    }
+    return result;
+  });
+
+  handleHome(
+    'home:check-updates',
+    () => checkForUpdatesNow(buildUpdateOptions()),
+    () => ({ status: 'error', message: '无效请求' })
+  );
+
+  handleHome('home:about', () => showAboutDialog());
+}
+
+/* =========================================================
+   生命周期
+   ========================================================= */
 
 // 全局禁止任何页面挂载 webview
 app.on('web-contents-created', (_event, contents) => {
@@ -783,27 +697,69 @@ app.on('web-contents-created', (_event, contents) => {
   });
 });
 
-if (ensureAdministrator()) {
-  app.whenReady().then(() => {
-    configureSessionPermissions();
-    createWindow();
-  });
-}
-
+// 常驻托盘：窗口全关不退出应用；无托盘时退出，避免进程无窗口驻留
 app.on('window-all-closed', () => {
-  if (updateFlowActive) {
-    return;
+  if (!appTray) {
+    app.quit();
   }
-  app.quit();
 });
 
-app.on('activate', () => {
-  if (!mainWindow) {
-    createWindow();
-  }
+app.on('before-quit', () => {
+  isQuitting = true;
+});
+
+// 关机 / 注销时系统直接结束会话：标记退出态，不拦截窗口关闭，避免阻止系统关机
+app.on('session-end', () => {
+  isQuitting = true;
 });
 
 app.on('will-quit', () => {
-  stopTopmostGuard(mainWindow);
-  unregisterSystemShortcutGuards();
+  if (appTray) {
+    appTray.destroy();
+  }
+  const exam = getExamWindow();
+  if (exam) {
+    exam.destroy();
+  }
 });
+
+// 与第二实例一致：考试中聚焦考试、更新中聚焦进度窗口、否则显示主界面
+app.on('activate', () => {
+  handleSecondInstance();
+});
+
+// 第二实例：考试中聚焦考试窗口，更新中聚焦进度窗口，否则显示主界面
+function handleSecondInstance() {
+  if (getExamWindow()) {
+    focusExam();
+    return;
+  }
+  if (updateFlowActive && updateWindow.focusWindow()) {
+    return;
+  }
+  showHomeWindow();
+}
+
+if (ensureAdministrator()) {
+  const hasSingleInstanceLock = app.requestSingleInstanceLock();
+
+  if (!hasSingleInstanceLock) {
+    app.quit();
+  } else {
+    app.on('second-instance', handleSecondInstance);
+
+    app.whenReady()
+      .then(() => {
+        nativeTheme.themeSource = store.getTheme();
+        configureSessionPermissions();
+        registerIpcHandlers();
+        createHomeWindow();
+        createAppTray();
+        // 启动自动检查：内部延迟 5 秒且单次调度
+        scheduleUpdateCheck(buildUpdateOptions());
+      })
+      .catch((err) => {
+        console.warn('[main] 启动初始化失败：', err && err.message ? err.message : err);
+      });
+  }
+}

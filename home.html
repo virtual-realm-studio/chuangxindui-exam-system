@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>创新队考试系统</title>
+  <link rel="stylesheet" href="home.css" />
+  <script src="home.js" defer></script>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-icon" id="brandIcon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false">
+            <rect x="2.6" y="4" width="18.8" height="13" rx="2.4"></rect>
+            <path d="M9 10.6l2.1 2.1 4.4-4.4"></path>
+            <path d="M8.6 20.8h6.8"></path>
+            <path d="M12 17.4v3.4"></path>
+          </svg>
+        </span>
+        <div class="brand-text">
+          <h1 class="brand-title">创新队考试系统</h1>
+          <p class="brand-sub">考试网页管理</p>
+        </div>
+      </div>
+      <button type="button" class="btn btn-ghost" id="btnSettings" aria-expanded="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false">
+          <circle cx="12" cy="12" r="3"></circle>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1.08-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 8.9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+        </svg>
+        <span>设置</span>
+      </button>
+    </header>
+
+    <main class="app-main">
+      <section class="view" id="viewHome" aria-label="主界面">
+        <div class="fatal-banner" id="fatalBanner" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"></circle>
+            <path d="M12 8v5"></path>
+            <path d="M12 16.4v.2"></path>
+          </svg>
+          <span id="fatalText">无法连接应用主进程，请重新启动应用后重试。</span>
+        </div>
+
+        <div class="toolbar">
+          <div class="toolbar-left">
+            <h2 class="section-title">我的考试</h2>
+            <span class="count-badge" id="examCount" aria-live="polite" aria-atomic="true">共 0 个考试</span>
+          </div>
+          <button type="button" class="btn btn-primary" id="btnCreateExam">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true">
+              <path d="M12 5v14"></path>
+              <path d="M5 12h14"></path>
+            </svg>
+            <span>新建考试</span>
+          </button>
+        </div>
+
+        <section class="exam-grid" id="examGrid" aria-label="考试列表"></section>
+
+        <div class="empty-state" id="emptyState" hidden>
+          <span class="empty-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" focusable="false">
+              <path d="M9 4.2h6a1 1 0 0 1 1 1v1.6H8V5.2a1 1 0 0 1 1-1z"></path>
+              <rect x="4.2" y="6.4" width="15.6" height="14.2" rx="2.4"></rect>
+              <path d="M8.4 11h7.2"></path>
+              <path d="M8.4 14.6h7.2"></path>
+              <path d="M8.4 18.2h4.4"></path>
+            </svg>
+          </span>
+          <div class="empty-text">
+            <p class="empty-title" id="emptyTitle">还没有自定义考试</p>
+            <p class="empty-desc" id="emptyDesc">点击右上角「新建考试」添加考试网页。</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="view" id="viewSettings" aria-label="设置" hidden>
+        <div class="settings-head">
+          <button type="button" class="btn btn-ghost btn-sm" id="btnBack">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true">
+              <path d="M19 12H5"></path>
+              <path d="M12 19l-7-7 7-7"></path>
+            </svg>
+            <span>返回</span>
+          </button>
+          <h2 class="section-title">设置</h2>
+        </div>
+
+        <div class="settings-body">
+          <section class="setting-card">
+            <div class="setting-meta">
+              <h3>外观</h3>
+              <p>选择主界面配色，切换后立即生效并保存。</p>
+            </div>
+            <div class="setting-control">
+              <div class="segmented" id="segmented" role="group" aria-label="外观主题">
+                <button type="button" class="segment is-active" id="themeLight" data-theme-value="light" aria-pressed="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true">
+                    <circle cx="12" cy="12" r="4.2"></circle>
+                    <path d="M12 2.4V4.6"></path>
+                    <path d="M12 19.4v2.2"></path>
+                    <path d="M2.4 12h2.2"></path>
+                    <path d="M19.4 12h2.2"></path>
+                    <path d="M5.2 5.2l1.6 1.6"></path>
+                    <path d="M17.2 17.2l1.6 1.6"></path>
+                    <path d="M18.8 5.2l-1.6 1.6"></path>
+                    <path d="M6.8 17.2l-1.6 1.6"></path>
+                  </svg>
+                  <span>浅色</span>
+                </button>
+                <button type="button" class="segment" id="themeDark" data-theme-value="dark" aria-pressed="false">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true">
+                    <path d="M20.4 14.6A8.6 8.6 0 1 1 9.4 3.6a6.9 6.9 0 0 0 11 11z"></path>
+                  </svg>
+                  <span>深色</span>
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <section class="setting-card">
+            <div class="setting-meta">
+              <h3>更新</h3>
+              <p id="updateVersion">检查是否有新版本可用。</p>
+              <p class="status-line" id="updateResult" role="status" hidden></p>
+            </div>
+            <div class="setting-control">
+              <button type="button" class="btn btn-secondary" id="btnCheckUpdate">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true">
+                  <path d="M21 12a9 9 0 1 1-3.2-6.9"></path>
+                  <path d="M21 4.2v5h-5"></path>
+                </svg>
+                <span id="btnCheckUpdateLabel">检测更新</span>
+              </button>
+            </div>
+          </section>
+
+          <section class="setting-card">
+            <div class="setting-meta">
+              <h3>关于创新队考试系统</h3>
+              <p>查看应用版本与 Electron、Chromium、V8、Node.js 版本信息。</p>
+            </div>
+            <div class="setting-control">
+              <button type="button" class="btn btn-secondary" id="btnAbout">查看</button>
+            </div>
+          </section>
+
+          <p class="settings-foot">退出应用请使用系统托盘图标的右键菜单。</p>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div class="modal-layer" id="formModal" hidden>
+    <div class="modal-backdrop" data-close="form"></div>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="formTitle">
+      <div class="modal-head">
+        <h3 class="modal-title" id="formTitle">新建考试</h3>
+        <button type="button" class="icon-btn" data-close="form" aria-label="关闭" title="关闭">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true">
+            <path d="M6 6l12 12"></path>
+            <path d="M18 6L6 18"></path>
+          </svg>
+        </button>
+      </div>
+
+      <form id="examForm" novalidate>
+        <p class="form-error" id="formError" role="alert" hidden></p>
+
+        <div class="field">
+          <label for="fieldName">考试名称 <span class="req" aria-hidden="true">*</span></label>
+          <input class="input" id="fieldName" type="text" maxlength="50" autocomplete="off" spellcheck="false"
+                 placeholder="例如：数学期末考试" aria-describedby="errorName" required />
+          <p class="field-error" id="errorName" hidden></p>
+        </div>
+
+        <div class="field">
+          <label for="fieldUrl">考试网页地址 <span class="req" aria-hidden="true">*</span></label>
+          <input class="input" id="fieldUrl" type="url" maxlength="2000" autocomplete="off" spellcheck="false"
+                 inputmode="url" placeholder="https://" aria-describedby="errorUrl" required />
+          <p class="field-error" id="errorUrl" hidden></p>
+        </div>
+
+        <div class="field">
+          <label for="fieldIcon">网页图标</label>
+          <input class="input" id="fieldIcon" type="url" maxlength="2000" autocomplete="off" spellcheck="false"
+                 inputmode="url" placeholder="https://" aria-describedby="errorIcon" />
+          <p class="field-error" id="errorIcon" hidden></p>
+        </div>
+
+        <div class="modal-foot">
+          <button type="button" class="btn btn-secondary" id="btnFormCancel">取消</button>
+          <button type="submit" class="btn btn-primary" id="btnFormSubmit">保存</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="modal-layer" id="confirmModal" hidden>
+    <div class="modal-backdrop" data-close="confirm"></div>
+    <div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmDesc">
+      <div class="modal-head">
+        <h3 class="modal-title" id="confirmTitle">删除考试</h3>
+        <button type="button" class="icon-btn" data-close="confirm" aria-label="关闭" title="关闭">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true">
+            <path d="M6 6l12 12"></path>
+            <path d="M18 6L6 18"></path>
+          </svg>
+        </button>
+      </div>
+      <p class="confirm-desc" id="confirmDesc">确定要删除考试「<span class="confirm-name" id="confirmName"></span>」吗？删除后无法恢复。</p>
+      <p class="form-error" id="confirmError" role="alert" hidden></p>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-secondary" id="btnConfirmCancel">取消</button>
+        <button type="button" class="btn btn-danger" id="btnConfirmOk">删除</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toastStack" aria-live="polite"></div>
+  <p class="sr-only" id="liveRegion" aria-live="polite"></p>
+</body>
+</html>

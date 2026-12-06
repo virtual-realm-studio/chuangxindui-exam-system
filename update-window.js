@@ -269,11 +269,28 @@ function isOpen() {
   return isUsable(progressWindow);
 }
 
+// 更新流程中由托盘「打开应用」调用：把进度窗口带到前台；窗口不可用时返回 false
+function focusWindow() {
+  const win = progressWindow;
+  if (!isUsable(win)) {
+    return false;
+  }
+  try {
+    win.show();
+    win.focus();
+    return true;
+  } catch (err) {
+    console.warn('[update-window] 聚焦进度窗口失败：', err && err.message ? err.message : err);
+    return false;
+  }
+}
+
 module.exports = {
   createWindow,
   sendProgress,
   sendState,
   setTaskbarProgress,
   closeWindow,
-  isOpen
+  isOpen,
+  focusWindow
 };

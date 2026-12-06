@@ -1,7 +1,7 @@
 {
   "name": "chuangxindui-exam-system",
   "productName": "创新队考试系统",
-  "version": "1.2.2",
+  "version": "2.0.0",
   "main": "main.js",
   "author": "创新队",
   "license": "GNU Affero General Public License v3.0",
@@ -27,7 +27,14 @@
       "favicon.ico",
       "update-window.js",
       "update-progress.html",
-      "update-progress-preload.js"
+      "update-progress-preload.js",
+      "home.html",
+      "home.css",
+      "home.js",
+      "home-preload.js",
+      "exam-window.js",
+      "store.js",
+      "tray.js"
     ],
     "publish": [
       {
