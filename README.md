@@ -3,7 +3,7 @@
 基于 Electron 的 Windows 考试客户端。启动后进入主界面（非全屏、无巡检），由用户选择或创建考试；进入考试后自动全屏并开启键盘锁定与窗口置顶巡检，退出考试回到主界面，应用常驻托盘。
 
 - 当前版本：`2.1.0`
-- 应用标识：`org.cxdx.kh`
+- 应用标识：`org.cxdx.kh`（开发态使用独立标识 `org.cxdx.kh.dev`）
 - 许可证：GNU Affero General Public License v3.0（见 [LICENSE](LICENSE)）
 
 ## 使用说明
@@ -74,6 +74,7 @@
 | 免安装版提示不支持自动更新 | 请下载最新安装包替换当前目录 |
 | 启动时拒绝 UAC 后应用退出 | 应用需要管理员权限，请重新启动并允许提权 |
 | 关闭窗口后找不到应用（默认设置下） | 应用已隐藏到托盘，双击托盘图标即可恢复 |
+| 任务栏图标或通知名称显示为 Electron | 旧版开发态曾在开始菜单留下 `Electron.lnk` 并占用正式应用标识；安装版启动时会自动清理。仍显示时可手动删除 `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Electron.lnk` 后重新登录 |
 
 ## 功能特性
 
@@ -193,6 +194,7 @@ npm start
 开发态说明：
 
 - 使用 `process.defaultApp` 判定开发态（Electron 45 在该环境会误报 `app.isPackaged`）。
+- 开发态使用独立应用标识 `org.cxdx.kh.dev`，避免 Electron 为开发运行创建的 `Electron.lnk` 占用正式 `org.cxdx.kh`，导致安装版任务栏图标与通知显示为 Electron。
 - 开发态默认不检查更新，需要验证更新链路时设置 `EXAM_UPDATE_FORCE_DEV=1`。
 - 主界面可直接创建考试，建议新增本地地址（如 `http://127.0.0.1:3000`）便于调试考试窗口行为。
 

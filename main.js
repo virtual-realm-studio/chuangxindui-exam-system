@@ -29,6 +29,9 @@ const E2E_MODE = process.env.EXAM_E2E === '1';
 
 const APP_NAME = '创新队考试系统';
 const APP_USER_MODEL_ID = 'org.cxdx.kh';
+// 开发态使用独立标识：Electron 会为开发运行在开始菜单创建以 Electron 命名的快捷方式，
+// 若沿用正式 AUMID，Windows 会把安装版的任务栏与通知也识别成 Electron
+const DEV_APP_USER_MODEL_ID = 'org.cxdx.kh.dev';
 
 const ICON_FILE = path.join(__dirname, 'favicon.ico');
 const HOME_FILE = path.join(__dirname, 'home.html');
@@ -92,6 +95,44 @@ function isRunningAsAdmin() {
 // 开发态判定：Electron 45 中 app.isPackaged 在 electron.exe 直接启动时可能误报为 true
 function isDefaultAppLaunch() {
   return Boolean(process.defaultApp);
+}
+
+// 旧版开发态曾使用正式 AUMID，Electron 会在开始菜单留下 Electron.lnk，
+// 使安装版的任务栏图标与通知被识别为 Electron；安装版启动时清理该遗留快捷方式
+const STALE_DEV_SHORTCUT_NAME = 'Electron.lnk';
+
+function cleanupStaleDevShortcut() {
+  if (process.platform !== 'win32' || isDefaultAppLaunch()) {
+    return;
+  }
+
+  try {
+    const shortcut = path.join(
+      app.getPath('appData'),
+      'Microsoft',
+      'Windows',
+      'Start Menu',
+      'Programs',
+      STALE_DEV_SHORTCUT_NAME
+    );
+    if (!fs.existsSync(shortcut)) {
+      return;
+    }
+
+    // 仅删除同时带有本应用正式 AUMID 且指向 electron.exe 的快捷方式，避免误删其他快捷方式
+    const content = fs.readFileSync(shortcut);
+    const hasAppId = content.includes(Buffer.from(APP_USER_MODEL_ID, 'utf16le'));
+    const hasElectronTarget =
+      content.toString('latin1').toLowerCase().includes('electron.exe') ||
+      content.includes(Buffer.from('electron.exe', 'utf16le'));
+    if (!hasAppId || !hasElectronTarget) {
+      return;
+    }
+
+    fs.unlinkSync(shortcut);
+  } catch (err) {
+    console.warn('[main] 清理遗留 Electron 快捷方式失败：', err && err.message ? err.message : err);
+  }
 }
 
 // 打包态透传用户参数；开发态带应用目录；统一追加提权标记
@@ -194,7 +235,7 @@ function ensureAdministrator() {
 
 app.setName(APP_NAME);
 Menu.setApplicationMenu(null);
-app.setAppUserModelId(APP_USER_MODEL_ID);
+app.setAppUserModelId(isDefaultAppLaunch() ? DEV_APP_USER_MODEL_ID : APP_USER_MODEL_ID);
 
 // E2E：单实例锁与缓存随用例独立数据目录隔离，避免并行/连续启动互相干扰
 if (E2E_MODE && process.env.EXAM_DATA_DIR) {
@@ -1098,6 +1139,8 @@ if (ensureAdministrator()) {
 
     app.whenReady()
       .then(() => {
+        // 先清理开发态遗留快捷方式，避免首个窗口与通知沿用 Electron 身份
+        cleanupStaleDevShortcut();
         nativeTheme.themeSource = store.getTheme();
         configureSessionPermissions();
         registerIpcHandlers();
