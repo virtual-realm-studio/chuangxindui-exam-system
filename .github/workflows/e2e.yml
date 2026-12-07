@@ -1,0 +1,57 @@
+name: E2E Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24.x
+          cache: npm
+          check-latest: true
+
+      - name: Install dependencies
+        shell: pwsh
+        env:
+          # 仅用项目自带 Electron 跑 e2e，不下载 Playwright 浏览器
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+        run: npm ci
+
+      - name: Install wrangler
+        shell: pwsh
+        run: |
+          npm config set allow-scripts=esbuild,workerd
+          npm install -g wrangler@latest
+          wrangler --version
+
+      - name: Run E2E tests
+        shell: pwsh
+        run: npm run test:e2e
+
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            playwright-report
+            test-results
+          if-no-files-found: ignore
+          retention-days: 7

@@ -122,6 +122,10 @@ dist
 # Firebase cache directory
 .firebase/
 
+# Playwright
+playwright-report/
+test-results/
+
 # TernJS port file
 .tern-port
 

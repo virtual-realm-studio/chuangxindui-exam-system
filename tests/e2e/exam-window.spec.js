@@ -1,0 +1,310 @@
+'use strict';
+
+const { test, expect } = require('@playwright/test');
+const fs = require('fs');
+const path = require('path');
+
+const {
+  createTempDataDir,
+  removeDir,
+  launchApp,
+  closeApp,
+  windowStates,
+  emitExamInput,
+  startExam,
+  startLocalServer,
+  pushMessageResponses,
+  getDialogs
+} = require('./helpers/app');
+
+const EXAM_ID = 'exam-local';
+
+let app;
+let page;
+let dataDir;
+let server;
+
+async function openWithExam(url) {
+  dataDir = createTempDataDir();
+  fs.writeFileSync(
+    path.join(dataDir, 'data.json'),
+    JSON.stringify({
+      version: 1,
+      theme: 'light',
+      closeBehavior: 'tray',
+      exams: [
+        {
+          id: EXAM_ID,
+          name: '本地考试',
+          url,
+          icon: '',
+          createdAt: 1000
+        }
+      ]
+    }),
+    'utf8'
+  );
+
+  const launched = await launchApp({ dataDir });
+  app = launched.app;
+  page = launched.page;
+}
+
+test.beforeEach(async () => {
+  server = await startLocalServer(
+    '<!DOCTYPE html><html><head><meta charset="utf-8"><title>考试页面</title></head><body><p id="app">考试页面已加载</p></body></html>'
+  );
+});
+
+test.afterEach(async () => {
+  await closeApp(app);
+  if (dataDir) {
+    removeDir(dataDir);
+  }
+  if (server) {
+    await server.close();
+  }
+});
+
+test('进入考试打开全屏置顶的考试窗口并隐藏主界面', async () => {
+  await openWithExam(server.url);
+  const examPage = await startExam(page, app, '本地考试');
+
+  await expect(examPage.locator('#app')).toHaveText('考试页面已加载');
+  expect(examPage.url().startsWith(server.url)).toBe(true);
+
+  await expect
+    .poll(async () => {
+      const states = await windowStates(app);
+      const exam = states.find((state) => state.url.startsWith('http://'));
+      const home = states.find((state) => state.url.includes('home.html'));
+      return Boolean(exam && home && exam.fullscreen && exam.alwaysOnTop && !home.visible);
+    })
+    .toBe(true);
+
+  const states = await windowStates(app);
+  const exam = states.find((state) => state.url.startsWith('http://'));
+  expect(exam.title).toBe('创新队考试系统');
+  expect(exam.devToolsOpened).toBe(false);
+});
+
+test('考试窗口仅放行白名单快捷键', async () => {
+  await openWithExam(server.url);
+  await startExam(page, app, '本地考试');
+
+  const blocked = [
+    { key: 'a', code: 'KeyA', control: true },
+    { key: 'F12', code: 'F12' },
+    { key: 'p', code: 'KeyP', control: true },
+    { key: 's', code: 'KeyS', control: true },
+    { key: 'I', code: 'KeyI', control: true, shift: true },
+    { key: ' ', code: 'Space', alt: true },
+    { key: 'Insert', code: 'Insert', shift: true }
+  ];
+
+  for (const input of blocked) {
+    const result = await emitExamInput(app, { ...input, forceFocus: true });
+    expect(result, JSON.stringify(input)).toEqual({ prevented: true });
+  }
+
+  const modifier = await emitExamInput(app, { key: 'Control', code: 'ControlLeft', forceFocus: true });
+  expect(modifier).toEqual({ prevented: false });
+});
+
+test('窗口失焦时不拦截键盘事件', async () => {
+  await openWithExam(server.url);
+  await startExam(page, app, '本地考试');
+
+  const focused = await emitExamInput(app, {
+    key: 'a',
+    code: 'KeyA',
+    control: true,
+    forceFocus: true
+  });
+  expect(focused).toEqual({ prevented: true });
+
+  const blurred = await emitExamInput(app, {
+    key: 'a',
+    code: 'KeyA',
+    control: true,
+    forceFocus: false
+  });
+  expect(blurred).toEqual({ prevented: false });
+});
+
+test('F11 切换全屏状态', async () => {
+  await openWithExam(server.url);
+  await startExam(page, app, '本地考试');
+
+  // 先确认已进入全屏，避免在进入全屏的过渡中切换导致状态不稳定
+  await expect
+    .poll(async () => {
+      const exam = (await windowStates(app)).find((state) => state.url.startsWith('http://'));
+      return exam ? exam.fullscreen : null;
+    })
+    .toBe(true);
+
+  await emitExamInput(app, { key: 'F11', code: 'F11', forceFocus: true });
+  await expect
+    .poll(async () => {
+      const exam = (await windowStates(app)).find((state) => state.url.startsWith('http://'));
+      return exam ? exam.fullscreen : null;
+    })
+    .toBe(false);
+
+  await emitExamInput(app, { key: 'F11', code: 'F11', forceFocus: true });
+  await expect
+    .poll(async () => {
+      const exam = (await windowStates(app)).find((state) => state.url.startsWith('http://'));
+      return exam ? exam.fullscreen : null;
+    })
+    .toBe(true);
+});
+
+test('Alt+F4 退出考试后主界面保持隐藏且应用不退出', async () => {
+  await openWithExam(server.url);
+  await startExam(page, app, '本地考试');
+
+  // 等待全屏切换完成，避免在窗口过渡期间关闭导致渲染进程异常
+  await expect
+    .poll(async () => {
+      const exam = (await windowStates(app)).find((state) => state.url.startsWith('http://'));
+      return exam ? exam.fullscreen : null;
+    })
+    .toBe(true);
+  await page.waitForTimeout(500);
+
+  await emitExamInput(app, { key: 'F4', code: 'F4', alt: true, forceFocus: true });
+
+  await expect
+    .poll(async () => (await windowStates(app)).filter((state) => state.url.startsWith('http://')).length)
+    .toBe(0);
+  const states = await windowStates(app);
+  expect(states).toHaveLength(1);
+  expect(states[0].visible).toBe(false);
+  expect(await app.evaluate(() => 1 + 1)).toBe(2);
+});
+
+test('考试页面禁用剪贴板、右键菜单与拖拽', async () => {
+  await openWithExam(server.url);
+  const examPage = await startExam(page, app, '本地考试');
+
+  const result = await examPage.evaluate(() => {
+    const fire = (type) => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      document.body.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    return {
+      clipboard: typeof navigator.clipboard,
+      copyCommand: document.execCommand('copy'),
+      pasteCommand: document.execCommand('paste'),
+      copy: fire('copy'),
+      cut: fire('cut'),
+      paste: fire('paste'),
+      contextmenu: fire('contextmenu'),
+      dragstart: fire('dragstart'),
+      drop: fire('drop')
+    };
+  });
+
+  expect(result.clipboard).toBe('undefined');
+  expect(result.copyCommand).toBe(false);
+  expect(result.pasteCommand).toBe(false);
+  expect(result.copy).toBe(true);
+  expect(result.cut).toBe(true);
+  expect(result.paste).toBe(true);
+  expect(result.contextmenu).toBe(true);
+  expect(result.dragstart).toBe(true);
+  expect(result.drop).toBe(true);
+});
+
+test('考试页面禁止新窗口与危险协议跳转', async () => {
+  await openWithExam(server.url);
+  const examPage = await startExam(page, app, '本地考试');
+
+  const opened = await examPage.evaluate(() => window.open('https://example.com') === null);
+  expect(opened).toBe(true);
+
+  const before = examPage.url();
+  await examPage.evaluate(() => {
+    window.location.href = 'file:///C:/Windows/win.ini';
+  });
+  await page.waitForTimeout(600);
+  expect(examPage.url()).toBe(before);
+});
+
+test('考试窗口无法打开开发者工具', async () => {
+  await openWithExam(server.url);
+  await startExam(page, app, '本地考试');
+
+  await app.evaluate(({ BrowserWindow }) => {
+    const exam = BrowserWindow.getAllWindows().find(
+      (win) => !win.webContents.getURL().startsWith('file://')
+    );
+    try {
+      exam.webContents.openDevTools();
+    } catch (err) {
+      // devTools 关闭时可能直接抛错
+    }
+  });
+  await page.waitForTimeout(500);
+
+  const exam = (await windowStates(app)).find((state) => state.url.startsWith('http://'));
+  expect(exam.devToolsOpened).toBe(false);
+});
+
+test('网页加载失败时弹出重试对话框并退出考试', async () => {
+  await openWithExam('http://127.0.0.1:1/');
+
+  await pushMessageResponses(app, [0, 1]);
+  const newWindow = app.waitForEvent('window', {
+    predicate: (win) => !win.url().startsWith('file://'),
+    timeout: 20 * 1000
+  });
+  await page.locator('[aria-label="进入考试 本地考试"]').dispatchEvent('click');
+  const examPage = await newWindow;
+  await examPage.waitForLoadState('domcontentloaded').catch(() => {});
+
+  await expect
+    .poll(async () => (await getDialogs(app)).some((options) => options.message === '网页加载失败'))
+    .toBe(true);
+
+  await expect
+    .poll(async () => (await windowStates(app)).filter((state) => state.url.startsWith('http://')).length)
+    .toBe(0);
+
+  const states = await windowStates(app);
+  expect(states[0].visible).toBe(false);
+});
+
+test('取消进入考试不会创建考试窗口', async () => {
+  await openWithExam(server.url);
+  await pushMessageResponses(app, [1]);
+  await page.locator('[aria-label="进入考试 本地考试"]').dispatchEvent('click');
+  await page.waitForTimeout(500);
+
+  const states = await windowStates(app);
+  expect(states).toHaveLength(1);
+  expect(states[0].visible).toBe(true);
+});
+
+test('考试进行中再次进入只聚焦，导入被拦截', async () => {
+  await openWithExam(server.url);
+  await startExam(page, app, '本地考试');
+
+  const startResult = await page.evaluate((id) => window.homeAPI.startExam(id), EXAM_ID);
+  expect(startResult).toEqual({ ok: true });
+  expect((await windowStates(app)).filter((state) => state.url.startsWith('http://'))).toHaveLength(1);
+
+  const importResult = await page.evaluate(() => window.homeAPI.importExam());
+  expect(importResult).toEqual({ ok: false, error: '考试进行中，请稍后再试' });
+
+  const before = (await getDialogs(app)).length;
+  await app.evaluate(() => {
+    global.__examE2E.secondInstance(['ChuangxinExamSystem.exe', '.', 'C:/not-exists.cxdkh']);
+  });
+  await page.waitForTimeout(400);
+  expect((await getDialogs(app)).length).toBe(before);
+  expect((await windowStates(app)).filter((state) => state.url.startsWith('http://'))).toHaveLength(1);
+});

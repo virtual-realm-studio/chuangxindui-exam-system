@@ -5,6 +5,9 @@ const { spawn } = require('child_process');
 
 const APP_NAME = '创新队考试系统';
 
+// E2E 测试开关：跳过 PowerShell 置顶巡检，避免 CI 中干扰窗口焦点
+const E2E_MODE = process.env.EXAM_E2E === '1';
+
 // Alt+Space 会唤出系统窗口菜单，考试窗口获得焦点期间直接占用
 const SYSTEM_SHORTCUT_GUARDS = ['Alt+Space'];
 
@@ -192,6 +195,16 @@ function startTopmostGuard(win) {
 
   // 加载失败弹框期间不启动置顶
   if (examLoadFailureActive) {
+    return;
+  }
+
+  // E2E 只保留 Electron 置顶，不启动巡检子进程
+  if (E2E_MODE) {
+    try {
+      win.setAlwaysOnTop(true, 'screen-saver');
+    } catch (err) {
+      // 忽略
+    }
     return;
   }
 

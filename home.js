@@ -1070,11 +1070,8 @@
           return;
         }
         if (res && res.ok) {
-          var status = res.status === 'updated' ? 'updated' : 'imported';
-          var name = typeof res.name === 'string' ? res.name : '';
-          return refreshState().then(function () {
-            toast(buildImportMessage(status, name), 'success');
-          });
+          // 导入结果由主进程 home:import-result 广播统一刷新并提示，避免重复 toast
+          return;
         }
         toast(pickError(res), 'error');
       })

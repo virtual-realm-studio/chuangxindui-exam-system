@@ -24,6 +24,9 @@ if (process.env[ALLOW_REMOTE_DEBUG_ENV] !== '1') {
   app.commandLine.removeSwitch('remote-debugging-port');
 }
 
+// E2E 测试开关：仅测试进程设置，跳过 CI 无法满足的提权与自动更新调度
+const E2E_MODE = process.env.EXAM_E2E === '1';
+
 const APP_NAME = '创新队考试系统';
 const APP_USER_MODEL_ID = 'org.cxdx.kh';
 
@@ -160,6 +163,11 @@ function showElevationFailureDialog(reason) {
 
 // 返回 true 表示可以继续正常启动；false 表示已进入提权或失败退出流程
 function ensureAdministrator() {
+  // 测试环境不弹 UAC，避免 CI 无人值守时阻塞
+  if (E2E_MODE) {
+    return true;
+  }
+
   const forced = process.env[FORCE_ELEVATION_ENV] === '1';
   if (!forced && isRunningAsAdmin()) {
     return true;
@@ -187,6 +195,11 @@ function ensureAdministrator() {
 app.setName(APP_NAME);
 Menu.setApplicationMenu(null);
 app.setAppUserModelId(APP_USER_MODEL_ID);
+
+// E2E：单实例锁与缓存随用例独立数据目录隔离，避免并行/连续启动互相干扰
+if (E2E_MODE && process.env.EXAM_DATA_DIR) {
+  app.setPath('userData', process.env.EXAM_DATA_DIR);
+}
 
 let homeWindow = null;
 let examWindow = null;
@@ -863,6 +876,15 @@ function queueExamFile(file) {
   flushPendingExamFile();
 }
 
+// 测试钩子：仅在 E2E 模式暴露，用于断言启动参数文件、第二实例与待导入队列
+if (E2E_MODE) {
+  global.__examE2E = {
+    getPendingExamFile: () => pendingExamFile,
+    flushPendingExamFile: () => queueExamFile(pendingExamFile),
+    secondInstance: (argv) => handleSecondInstance(null, argv)
+  };
+}
+
 /* =========================================================
    会话与权限
    ========================================================= */
@@ -1080,13 +1102,15 @@ if (ensureAdministrator()) {
         configureSessionPermissions();
         registerIpcHandlers();
         createHomeWindow();
-        // 启动参数带入的配置文件：等主界面显示后再导入
-        if (pendingExamFile) {
+        // 启动参数带入的配置文件：等主界面显示后再导入（E2E 由测试钩子显式触发）
+        if (pendingExamFile && !E2E_MODE) {
           queueExamFile(pendingExamFile);
         }
         createAppTray();
         // 启动自动检查：内部延迟 5 秒且单次调度
-        scheduleUpdateCheck(buildUpdateOptions());
+        if (!E2E_MODE) {
+          scheduleUpdateCheck(buildUpdateOptions());
+        }
       })
       .catch((err) => {
         console.warn('[main] 启动初始化失败：', err && err.message ? err.message : err);

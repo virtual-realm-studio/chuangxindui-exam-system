@@ -32,9 +32,9 @@
 
 - 点击「进入考试」会先弹窗说明：考试期间全屏并启用键盘锁定，`Alt+F4` 退出考试，`F11` 切换全屏 / 退出全屏，退出考试不会关闭应用。
 - 确认后主界面隐藏，考试窗口全屏打开并保持最前；其他程序窗口弹出时会被自动顶回。
-- 考试期间仅放行 `Alt+F4`、`F11`、`F5`、`Ctrl+R` 和正常文字输入；复制粘贴、右键菜单、打印、另存为、开发者工具、新窗口与站外跳转均被禁止。
+- 考试期间仅放行 `Alt+F4`、`F11`、`F5`、`Ctrl+R`、`Ctrl+Space`（输入法切换）和正常文字输入；复制粘贴、右键菜单、打印、另存为、开发者工具、新窗口与危险协议跳转均被禁止。
 - 截屏和屏幕共享可正常使用。
-- 网页加载失败时会弹出带错误码的提示：点「重试」重新加载，或关闭提示后按 `Alt+F4` 退出考试。
+- 网页加载失败时会弹出带错误码的提示：点「重试」重新加载，或点「退出考试」结束考试。
 
 ### 退出考试与应用
 
@@ -93,7 +93,7 @@
 - 窗口聚焦时通过 `globalShortcut` 占用 `Alt+Space`，避免系统窗口菜单遮挡；失焦自动释放，不影响其他程序。
 - 拦截 DevTools、`F12`、`Ctrl+Shift+I/J/C`、右键「检查」、复制/剪切/粘贴、拖拽、打印与另存为等快捷键。
 - 页面主世界注入加固脚本，禁用 `navigator.clipboard` 与 `execCommand` 的 copy/cut/paste/selectall。
-- 仅允许白名单内导航，禁止新窗口、外链与页面跳转。
+- 仅允许 `http/https` 页面跳转，禁止 `file://` 等危险协议、新窗口、外链与 webview。
 - 考试页加载失败时停止巡检并弹出带错误码的重试对话框，避免错误框被置顶窗口遮挡。
 
 ### 托盘与退出
@@ -137,12 +137,13 @@
 | Node.js（运行时） | 24.23.0 |
 | electron-builder | 26.18.1 |
 | electron-updater | 6.8.12 |
+| Playwright Test（`@playwright/test`） | 1.65.2 |
 
 ## 目录结构
 
 ```
 .
-├─ main.js                    主进程：窗口、托盘、提权、IPC、会话权限
+├─ main.js                    主进程：窗口、托盘、提权、IPC、会话权限、考试配置导入导出
 ├─ exam-window.js             考试窗口：全屏、键盘白名单、置顶巡检、加载失败处理
 ├─ updater.js                 自动更新：检测、通道、下载进度、重启安装
 ├─ update-window.js           独立下载进度窗口
@@ -150,9 +151,16 @@
 ├─ update-progress-preload.js 下载进度窗口 preload
 ├─ home.html / home.css / home.js   主界面
 ├─ home-preload.js            主界面 preload（IPC 桥）
-├─ store.js                   本地数据读写（考试列表、主题）
+├─ store.js                   本地数据读写（考试列表、主题、关闭行为、.cxdkh 解析）
 ├─ tray.js                    托盘图标与菜单
 ├─ preload.js                 考试页面 preload（按键、剪贴板、导航拦截）
+├─ playwright.config.js       E2E 测试配置（Playwright Test，串行执行）
+├─ tests/e2e/
+│  ├─ helpers/app.js          Electron 启动、原生对话框打桩与窗口断言
+│  ├─ store.spec.js           数据层：增删改查、数据容错、导入导出
+│  ├─ home.spec.js            主界面：考试管理、主题、关闭行为、导航限制
+│  ├─ exam-config.spec.js     .cxdkh 导入导出与冲突处理
+│  └─ exam-window.spec.js     考试窗口：全屏置顶、快捷键、剪贴板与导航加固
 ├─ resources/
 │  └─ topmost-guard.ps1       第三方窗口置顶巡检脚本（打包后随 extraResources 落盘）
 ├─ build/
@@ -163,6 +171,7 @@
 │  └─ scripts/publish.mjs     产物上传 R2 并清理历史版本
 ├─ .github/workflows/
 │  ├─ build-windows.yml       构建三产物、发布 R2 与 GitHub Release
+│  ├─ e2e.yml                 push / PR 自动运行 E2E 测试
 │  └─ upstream-sync.yml       fork 仓库定时同步上游
 └─ dev-app-update.yml         开发态更新配置
 ```
@@ -172,6 +181,7 @@
 - Windows 10/11 x64
 - Node.js 24.x（CI 使用 24.x，本地建议一致）
 - 可访问 npm 源；安装依赖时 `postinstall` 会自动下载 Electron 二进制
+- E2E 测试直接驱动项目内置的 Electron，不需要额外下载 Playwright 浏览器
 
 ## 本地开发
 
@@ -186,6 +196,21 @@ npm start
 - 开发态默认不检查更新，需要验证更新链路时设置 `EXAM_UPDATE_FORCE_DEV=1`。
 - 主界面可直接创建考试，建议新增本地地址（如 `http://127.0.0.1:3000`）便于调试考试窗口行为。
 
+### 自动化测试
+
+```powershell
+npm run test:e2e
+```
+
+- 使用 Playwright Test 驱动项目自带的 Electron；安装依赖时可设置 `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` 跳过浏览器下载。
+- 用例必须串行执行（托盘与单实例锁不能并行），覆盖四个层次：
+  - 数据层：考试增删改查、数据损坏回退、`.cxdkh` 解析、冲突判断与覆盖/副本导入；
+  - 主界面：新建/编辑/删除、主题与关闭行为持久化、关于弹窗、导航与 DevTools 限制；
+  - 考试配置：导出补全扩展名、冲突覆盖/副本/取消、非法与超大文件、启动参数与第二实例导入；
+  - 考试窗口：全屏置顶、快捷键白名单与失焦放行、`Alt+F4` 退出、剪贴板/右键/拖拽、窗口与危险协议拦截、加载失败处理。
+- 测试进程会设置 `EXAM_E2E=1`，跳过 UAC 提权、自动更新与置顶巡检脚本，并为每个用例使用独立临时数据目录；正常启动不受影响。
+- 测试报告输出到 `playwright-report/`，失败上下文输出到 `test-results/`，两者均已加入 `.gitignore`。
+
 ### 环境变量
 
 | 变量 | 说明 | 默认值 |
@@ -193,6 +218,9 @@ npm start
 | `EXAM_UPDATE_SERVER` | 更新服务根地址，覆盖默认值 | `https://ks.cxdx.dpdns.org` |
 | `EXAM_UPDATE_CHANNEL` | 开发态模拟安装通道：`allusers` / `currentuser` | `allusers` |
 | `EXAM_UPDATE_FORCE_DEV` | 设为 `1` 时开发态也执行更新检测 | 未设置 |
+| `EXAM_DATA_DIR` | 覆盖本地数据目录，供测试或临时脚本使用 | 未设置，使用 `userData` |
+| `EXAM_ALLOW_REMOTE_DEBUG` | 设为 `1` 时保留远程调试端口（E2E 使用） | 未设置 |
+| `EXAM_E2E` | 设为 `1` 时跳过提权、自动更新与置顶巡检脚本（E2E 使用） | 未设置 |
 
 ## 打包
 
@@ -254,7 +282,9 @@ node worker/scripts/publish.mjs --channel currentuser --dir dist
 
 ## GitHub Actions
 
-`.github/workflows/build-windows.yml`（手动触发 `workflow_dispatch`）依次执行：
+### 构建与发布（build-windows.yml）
+
+`build-windows.yml`（手动触发 `workflow_dispatch`）依次执行：
 
 1. 检出代码、安装 Node 24 与依赖，安装 `wrangler`
 2. 读取 `package.json` 版本号，生成 `v<version>` 标签
@@ -272,10 +302,21 @@ node worker/scripts/publish.mjs --channel currentuser --dir dist
 
 工作流不依赖本地 `wrangler login`；R2 桶名通过 `env.R2_BUCKET` 指定。
 
+### E2E 测试（e2e.yml）
+
+`e2e.yml` 在每次 `push` 与 `pull_request` 时自动运行，也可通过 `workflow_dispatch` 手动触发：
+
+1. 检出代码，安装 Node 24 与依赖（设置 `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1`，不下载 Playwright 浏览器）
+2. 安装 `wrangler`，安装前先执行 `npm config set allow-scripts=esbuild,workerd`
+3. 执行 `npm run test:e2e`
+4. 失败时上传 `playwright-report/` 与 `test-results/` 供排查
+
+工作流运行在 `windows-latest`，使用真实 Electron 窗口、托盘与全屏能力，不需要额外配置 Secrets。
+
 ## 本地数据
 
 - 路径：`%APPDATA%\创新队考试系统\data.json`（`app.getPath('userData')`）。
-- 内容：考试列表（含内置考试）与主题。
+- 内容：考试列表（含内置考试）、主题与关闭行为。
 - 写入采用临时文件 + 重命名的原子方式，失败时退化为直接写入；文件损坏会自动备份为 `data.json.bak-<时间戳>` 后重建默认数据。
 
 ## 已知限制
@@ -285,6 +326,7 @@ node worker/scripts/publish.mjs --channel currentuser --dir dist
 - 免安装 zip 版不支持自动更新，需下载安装包升级。
 - 免安装 zip 版无 `.cxdkh` 文件关联，双击配置文件无法自动导入，需用主界面「导入考试」按钮手动导入。
 - 客户端启用内容保护会导致第三方软件无法捕获考试窗口画面，当前已按要求放开（`setContentProtection(false)`）。
+- E2E 测试会启动真实 Electron 窗口与系统托盘，需要带桌面会话的 Windows 环境，无法在无图形界面的服务器上运行。
 
 ## 许可证
 

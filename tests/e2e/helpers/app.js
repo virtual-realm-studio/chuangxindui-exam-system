@@ -1,0 +1,287 @@
+'use strict';
+
+const fs = require('fs');
+const http = require('http');
+const os = require('os');
+const path = require('path');
+const { _electron: electron } = require('playwright-core');
+
+const ROOT = path.resolve(__dirname, '..', '..', '..');
+
+function createTempDataDir() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'cxdkh-e2e-'));
+}
+
+function removeDir(dir) {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+  } catch (err) {
+    // 清理失败不影响断言结果
+  }
+}
+
+function readData(dataDir) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(dataDir, 'data.json'), 'utf8'));
+  } catch (err) {
+    return null;
+  }
+}
+
+function writeConfigFile(filePath, exam) {
+  const payload = {
+    format: 'cxdkh',
+    version: 1,
+    app: '创新队考试系统',
+    exportedAt: new Date().toISOString(),
+    exam
+  };
+  fs.writeFileSync(filePath, JSON.stringify(payload, null, 2), 'utf8');
+  return filePath;
+}
+
+// 启动应用并接管所有原生对话框，避免 CI 上出现阻塞式弹窗
+async function launchApp(options = {}) {
+  const dataDir = options.dataDir || createTempDataDir();
+  const env = {
+    ...process.env,
+    EXAM_E2E: '1',
+    EXAM_ALLOW_REMOTE_DEBUG: '1',
+    EXAM_DATA_DIR: dataDir
+  };
+  delete env.EXAM_FORCE_ELEVATION;
+  delete env.EXAM_SIMULATE_ELEVATION_FAIL;
+  delete env.ELECTRON_RUN_AS_NODE;
+
+  const app = await electron.launch({
+    args: [ROOT, ...(options.args || [])],
+    cwd: ROOT,
+    env,
+    timeout: 60 * 1000
+  });
+
+  const page = await app.firstWindow();
+  await page.waitForLoadState('domcontentloaded');
+  await page.waitForFunction(() => document.querySelectorAll('.exam-card').length > 0);
+
+  await stubDialogs(app);
+
+  return { app, page, dataDir };
+}
+
+async function closeApp(app) {
+  if (!app) {
+    return;
+  }
+  let timer = null;
+  try {
+    // 关闭可能因原生弹窗挂起，超时后强制结束进程，避免拖垮整个用例
+    await Promise.race([
+      app.close(),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, 20 * 1000);
+      })
+    ]);
+  } catch (err) {
+    // 应用已退出时忽略
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+    }
+  }
+
+  try {
+    const child = app.process();
+    if (child && child.exitCode === null) {
+      child.kill();
+    }
+  } catch (err) {
+    // 进程已回收时忽略
+  }
+}
+
+// 在主进程内替换 dialog 实现，记录弹窗内容并按队列返回选择
+async function stubDialogs(app) {
+  await app.evaluate(({ dialog }) => {
+    global.__e2eDialogs = [];
+    global.__e2eMessageResponses = [];
+    global.__e2eSavePath = '';
+    global.__e2eOpenPath = '';
+
+    const pickOptions = (args) => (args.length > 1 ? args[1] : args[0]);
+
+    dialog.showMessageBox = async (...args) => {
+      const options = pickOptions(args);
+      global.__e2eDialogs.push(options);
+      const next = global.__e2eMessageResponses.length ? global.__e2eMessageResponses.shift() : 0;
+      return { response: next, checkboxChecked: false };
+    };
+    dialog.showMessageBoxSync = (options) => {
+      global.__e2eDialogs.push(options);
+      return 0;
+    };
+    dialog.showSaveDialog = async (...args) => {
+      const options = pickOptions(args);
+      global.__e2eDialogs.push(options);
+      if (!global.__e2eSavePath) {
+        return { canceled: true, filePath: '' };
+      }
+      return { canceled: false, filePath: global.__e2eSavePath };
+    };
+    dialog.showOpenDialog = async (...args) => {
+      const options = pickOptions(args);
+      global.__e2eDialogs.push(options);
+      if (!global.__e2eOpenPath) {
+        return { canceled: true, filePaths: [] };
+      }
+      return { canceled: false, filePaths: [global.__e2eOpenPath] };
+    };
+  });
+}
+
+async function setSavePath(app, filePath) {
+  await app.evaluate((_, value) => {
+    global.__e2eSavePath = value;
+  }, filePath);
+}
+
+async function setOpenPath(app, filePath) {
+  await app.evaluate((_, value) => {
+    global.__e2eOpenPath = value;
+  }, filePath);
+}
+
+async function pushMessageResponses(app, responses) {
+  await app.evaluate((_, list) => {
+    global.__e2eMessageResponses.push(...list);
+  }, responses);
+}
+
+async function getDialogs(app) {
+  return app.evaluate(() => global.__e2eDialogs.slice());
+}
+
+async function windowStates(app) {
+  return app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()
+      .filter((win) => !win.isDestroyed())
+      .map((win) => {
+        const contents = win.webContents;
+        const alive = contents && !contents.isDestroyed();
+        return {
+          url: alive ? contents.getURL() : '',
+          title: win.getTitle(),
+          visible: win.isVisible(),
+          fullscreen: win.isFullScreen(),
+          alwaysOnTop: win.isAlwaysOnTop(),
+          devToolsOpened: alive ? contents.isDevToolsOpened() : false
+        };
+      })
+  );
+}
+
+async function closeHomeWindow(app) {
+  await app.evaluate(({ BrowserWindow }) => {
+    const home = BrowserWindow.getAllWindows().find((win) =>
+      win.webContents.getURL().includes('home.html')
+    );
+    if (home) {
+      home.close();
+    }
+  });
+}
+
+// 在考试窗口上模拟一次按键事件，返回是否被 before-input-event 拦截
+async function emitExamInput(app, input) {
+  return app.evaluate(({ BrowserWindow }, payload) => {
+    const exam = BrowserWindow.getAllWindows().find(
+      (win) => !win.webContents.getURL().startsWith('file://')
+    );
+    if (!exam) {
+      return { error: 'no-exam-window' };
+    }
+
+    if (payload.forceFocus !== undefined) {
+      exam.isFocused = () => payload.forceFocus;
+    }
+
+    let prevented = false;
+    exam.webContents.emit(
+      'before-input-event',
+      {
+        preventDefault: () => {
+          prevented = true;
+        }
+      },
+      {
+        type: 'keyDown',
+        key: payload.key,
+        code: payload.code || '',
+        control: Boolean(payload.control),
+        alt: Boolean(payload.alt),
+        shift: Boolean(payload.shift),
+        meta: Boolean(payload.meta)
+      }
+    );
+    return { prevented };
+  }, input);
+}
+
+// 点击进入考试并等待考试窗口出现
+async function startExam(page, app, name) {
+  await pushMessageResponses(app, [0]);
+  const newWindow = app.waitForEvent('window', {
+    predicate: (win) => !win.url().startsWith('file://'),
+    timeout: 20 * 1000
+  });
+  await page
+    .locator('.exam-card')
+    .filter({ hasText: name })
+    .first()
+    .locator('[data-action="enter"]')
+    .dispatchEvent('click');
+  const examPage = await newWindow;
+  // 等页面彻底加载完成，避免关闭窗口时中断加载导致主进程异常
+  await examPage.waitForLoadState('load');
+  return examPage;
+}
+
+function startLocalServer(html) {
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(html);
+  });
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      resolve({
+        url: `http://127.0.0.1:${server.address().port}/`,
+        close: () => new Promise((done) => server.close(done))
+      });
+    });
+  });
+}
+
+function examCard(page, name) {
+  return page.locator('.exam-card').filter({ hasText: name }).first();
+}
+
+module.exports = {
+  ROOT,
+  createTempDataDir,
+  removeDir,
+  readData,
+  writeConfigFile,
+  launchApp,
+  closeApp,
+  stubDialogs,
+  setSavePath,
+  setOpenPath,
+  pushMessageResponses,
+  getDialogs,
+  windowStates,
+  closeHomeWindow,
+  emitExamInput,
+  startExam,
+  startLocalServer,
+  examCard
+};

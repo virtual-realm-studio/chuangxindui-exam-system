@@ -11,6 +11,7 @@
     "dist:user": "electron-builder --win nsis --x64 -c.nsis.perMachine=false -c.nsis.artifactName=\"创新队考试系统-当前用户安装-${version}.exe\" --publish never",
     "dist:zip": "electron-builder --win zip --x64 -c.win.artifactName=\"创新队考试系统-免安装-${version}.zip\" --publish never",
     "dist:all": "npm run dist && npm run dist:user && npm run dist:zip",
+    "test:e2e": "playwright test",
     "postinstall": "node node_modules/electron/install.js"
   },
   "build": {
@@ -84,8 +85,10 @@
     }
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.2",
     "electron": "^45.6.1",
-    "electron-builder": "^26.18.1"
+    "electron-builder": "^26.18.1",
+    "playwright-core": "^1.65.2"
   },
   "dependencies": {
     "electron-updater": "^6.8.12"
