@@ -126,6 +126,9 @@ dist
 playwright-report/
 test-results/
 
+# Worker dry-run build output
+worker/.wrangler-dry-run/
+
 # TernJS port file
 .tern-port
 

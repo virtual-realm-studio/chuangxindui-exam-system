@@ -11,6 +11,8 @@
     "dist:user": "electron-builder --win nsis --x64 -c.nsis.perMachine=false -c.nsis.artifactName=\"创新队考试系统-当前用户安装-${version}.exe\" --publish never",
     "dist:zip": "electron-builder --win zip --x64 -c.win.artifactName=\"创新队考试系统-免安装-${version}.zip\" --publish never",
     "dist:all": "npm run dist && npm run dist:user && npm run dist:zip",
+    "test:build:app": "electron-builder --win --x64 --dir --publish never",
+    "test:build:worker": "npm --prefix worker run build",
     "test:e2e": "playwright test",
     "postinstall": "node node_modules/electron/install.js"
   },

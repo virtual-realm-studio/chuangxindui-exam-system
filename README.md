@@ -161,12 +161,14 @@
 │  ├─ store.spec.js           数据层：增删改查、数据容错、导入导出
 │  ├─ home.spec.js            主界面：考试管理、主题、关闭行为、导航限制
 │  ├─ exam-config.spec.js     .cxdkh 导入导出与冲突处理
-│  └─ exam-window.spec.js     考试窗口：全屏置顶、快捷键、剪贴板与导航加固
+│  ├─ exam-window.spec.js     考试窗口：全屏置顶、快捷键、剪贴板与导航加固
+│  └─ worker.spec.js          更新 Worker：路由、配置解析、Range 与文件安全
 ├─ resources/
 │  └─ topmost-guard.ps1       第三方窗口置顶巡检脚本（打包后随 extraResources 落盘）
 ├─ build/
 │  └─ icon.ico                安装包与窗口图标
 ├─ worker/                    更新分发服务（与主项目隔离）
+│  ├─ package.json            Worker 构建与部署脚本
 │  ├─ wrangler.toml           Worker 路由与 R2 绑定
 │  ├─ src/index.js            只读分发接口
 │  └─ scripts/publish.mjs     产物上传 R2 并清理历史版本
@@ -183,6 +185,7 @@
 - Node.js 24.x（CI 使用 24.x，本地建议一致）
 - 可访问 npm 源；安装依赖时 `postinstall` 会自动下载 Electron 二进制
 - E2E 测试直接驱动项目内置的 Electron，不需要额外下载 Playwright 浏览器
+- 检查 Worker 构建需要 `wrangler`（CI 会自动安装；本地可执行 `npm install -g wrangler`）
 
 ## 本地开发
 
@@ -201,15 +204,22 @@ npm start
 ### 自动化测试
 
 ```powershell
+# 构建检查：应用目录打包 + Worker dry-run 打包
+npm run test:build:app
+npm run test:build:worker
+
+# 运行全部 E2E 用例（含 Worker）
 npm run test:e2e
 ```
 
 - 使用 Playwright Test 驱动项目自带的 Electron；安装依赖时可设置 `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` 跳过浏览器下载。
-- 用例必须串行执行（托盘与单实例锁不能并行），覆盖四个层次：
+- 用例必须串行执行（托盘与单实例锁不能并行），覆盖五个层次：
   - 数据层：考试增删改查、数据损坏回退、`.cxdkh` 解析、冲突判断与覆盖/副本导入；
   - 主界面：新建/编辑/删除、主题与关闭行为持久化、关于弹窗、导航与 DevTools 限制；
   - 考试配置：导出补全扩展名、冲突覆盖/副本/取消、非法与超大文件、启动参数与第二实例导入；
-  - 考试窗口：全屏置顶、快捷键白名单与失焦放行、`Alt+F4` 退出、剪贴板/右键/拖拽、窗口与危险协议拦截、加载失败处理。
+  - 考试窗口：全屏置顶、快捷键白名单与失焦放行、`Alt+F4` 退出、剪贴板/右键/拖拽、窗口与危险协议拦截、加载失败处理；
+  - 更新 Worker：用内存 R2 绑定直接调用 Worker `fetch`，覆盖健康检查、CORS、通道白名单、`latest.yml` 解析、HEAD、Range 断点续传、非法文件名与 404/405/416 响应。
+- 构建检查：`npm run test:build:app` 用 electron-builder 生成免安装目录，`npm run test:build:worker` 用 `wrangler deploy --dry-run` 验证 Worker 能打包；CI 在跑用例前会依次执行两者。
 - 测试进程会设置 `EXAM_E2E=1`，跳过 UAC 提权、自动更新与置顶巡检脚本，并为每个用例使用独立临时数据目录；正常启动不受影响。
 - 测试报告输出到 `playwright-report/`，失败上下文输出到 `test-results/`，两者均已加入 `.gitignore`。
 
@@ -310,10 +320,11 @@ node worker/scripts/publish.mjs --channel currentuser --dir dist
 
 1. 检出代码，安装 Node 24 与依赖（设置 `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1`，不下载 Playwright 浏览器）
 2. 安装 `wrangler`，安装前先执行 `npm config set allow-scripts=esbuild,workerd`
-3. 执行 `npm run test:e2e`
-4. 失败时上传 `playwright-report/` 与 `test-results/` 供排查
+3. 构建检查：`npm run test:build:app`（electron-builder 目录打包）与 `npm run test:build:worker`（Worker dry-run）
+4. 执行 `npm run test:e2e`
+5. 失败时上传 `playwright-report/` 与 `test-results/` 供排查
 
-工作流运行在 `windows-latest`，使用真实 Electron 窗口、托盘与全屏能力，不需要额外配置 Secrets。
+工作流运行在 `windows-latest`，使用真实 Electron 窗口、托盘与全屏能力；Worker 用例使用内存 R2 绑定，不需要 Cloudflare 凭据或额外 Secrets。
 
 ## 本地数据
 

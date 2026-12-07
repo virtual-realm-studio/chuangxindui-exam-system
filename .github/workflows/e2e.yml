@@ -41,6 +41,14 @@ jobs:
           npm install -g wrangler@latest
           wrangler --version
 
+      - name: Build app (packaging check)
+        shell: pwsh
+        run: npm run test:build:app
+
+      - name: Build worker (dry run)
+        shell: pwsh
+        run: npm run test:build:worker
+
       - name: Run E2E tests
         shell: pwsh
         run: npm run test:e2e
