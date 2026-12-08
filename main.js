@@ -994,13 +994,42 @@ function handleHome(channel, handler, invalidResponse) {
   });
 }
 
+// 读取构建工具版本：开发态直接读 node_modules，打包后从 extraResources 读取
+const BUILD_META_DIR = path.join(process.resourcesPath, 'build-meta');
+
+function readPackageVersion(name, metaFile) {
+  try {
+    const info = require(`${name}/package.json`);
+    if (info && typeof info.version === 'string' && info.version) {
+      return info.version;
+    }
+  } catch (err) {
+    // electron-builder 是 devDependency，打包后不在 asar 内
+  }
+
+  if (metaFile) {
+    try {
+      const info = JSON.parse(fs.readFileSync(path.join(BUILD_META_DIR, metaFile), 'utf8'));
+      if (info && typeof info.version === 'string' && info.version) {
+        return info.version;
+      }
+    } catch (err) {
+      // 读取失败时显示未知
+    }
+  }
+
+  return '未知';
+}
+
 async function showAboutDialog() {
   const detail = [
     `版本：${app.getVersion()}`,
     `Electron：${process.versions.electron}`,
     `Chromium：${process.versions.chrome}`,
     `V8：${process.versions.v8}`,
-    `Node.js：${process.versions.node}`
+    `Node.js：${process.versions.node}`,
+    `electron-builder：${readPackageVersion('electron-builder', 'electron-builder-package.json')}`,
+    `electron-updater：${readPackageVersion('electron-updater', 'electron-updater-package.json')}`
   ].join('\n');
 
   const options = {

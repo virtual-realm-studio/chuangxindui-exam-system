@@ -1,7 +1,7 @@
 {
   "name": "chuangxindui-exam-system",
   "productName": "创新队考试系统",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "main": "main.js",
   "author": "创新队",
   "license": "GNU Affero General Public License v3.0",
@@ -60,6 +60,14 @@
         "filter": [
           "**/*"
         ]
+      },
+      {
+        "from": "node_modules/electron-builder/package.json",
+        "to": "build-meta/electron-builder-package.json"
+      },
+      {
+        "from": "node_modules/electron-updater/package.json",
+        "to": "build-meta/electron-updater-package.json"
       }
     ],
     "win": {

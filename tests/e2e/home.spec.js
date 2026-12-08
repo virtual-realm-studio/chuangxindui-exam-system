@@ -178,8 +178,10 @@ test('关于对话框展示应用版本信息', async () => {
   await expect.poll(async () => (await getDialogs(app)).length).toBe(1);
   const dialogs = await getDialogs(app);
   expect(dialogs[0].message).toBe('创新队考试系统');
-  expect(dialogs[0].detail).toContain('版本：2.1.0');
+  expect(dialogs[0].detail).toContain('版本：2.1.1');
   expect(dialogs[0].detail).toContain('Electron：');
+  expect(dialogs[0].detail).toMatch(/electron-builder：\d+\.\d+\.\d+/);
+  expect(dialogs[0].detail).toMatch(/electron-updater：\d+\.\d+\.\d+/);
 });
 
 test('主界面禁止新窗口、页面跳转与开发者工具', async () => {
