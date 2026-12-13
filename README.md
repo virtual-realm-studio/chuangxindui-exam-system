@@ -132,13 +132,13 @@
 
 | 项目 | 版本 |
 | --- | --- |
-| Electron | 45.6.1 |
+| Electron | 45.7.0 |
 | Chromium | 156.0.8078.129 |
 | V8 | 15.6.75.95-electron |
 | Node.js（运行时） | 24.23.0 |
 | electron-builder | 26.18.1 |
 | electron-updater | 6.8.12 |
-| Playwright Test（`@playwright/test`） | 1.65.2 |
+| Playwright Test（`@playwright/test`） | 1.66.0 |
 
 ## 目录结构
 
