@@ -2,7 +2,7 @@
 
 基于 Electron 的 Windows 考试客户端。启动后进入主界面（非全屏、无巡检），由用户选择或创建考试；进入考试后自动全屏并开启键盘锁定与窗口置顶巡检，退出考试回到主界面，应用常驻托盘。
 
-- 当前版本：`2.1.1`
+- 当前版本：`2.1.2`
 - 应用标识：`org.cxdx.kh`（开发态使用独立标识 `org.cxdx.kh.dev`）
 - 许可证：GNU Affero General Public License v3.0（见 [LICENSE](LICENSE)）
 
