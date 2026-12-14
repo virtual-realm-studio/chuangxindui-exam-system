@@ -178,7 +178,7 @@ test('关于对话框展示应用版本信息', async () => {
   await expect.poll(async () => (await getDialogs(app)).length).toBe(1);
   const dialogs = await getDialogs(app);
   expect(dialogs[0].message).toBe('创新队考试系统');
-  expect(dialogs[0].detail).toContain('版本：2.1.2');
+  expect(dialogs[0].detail).toContain('版本：2.1.3');
   expect(dialogs[0].detail).toContain('Electron：');
   expect(dialogs[0].detail).toMatch(/electron-builder：\d+\.\d+\.\d+/);
   expect(dialogs[0].detail).toMatch(/electron-updater：\d+\.\d+\.\d+/);

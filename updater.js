@@ -9,7 +9,7 @@ const DEFAULT_UPDATE_SERVER = 'https://ks.cxdx.dpdns.org';
 
 // 启动后延迟检测，避免与窗口创建、托盘初始化抢占资源
 const CHECK_DELAY_MS = 5000;
-// 通道配置请求超时时间
+// 更新配置请求超时时间
 const CONFIG_TIMEOUT_MS = 10000;
 
 let scheduled = false;
@@ -26,43 +26,20 @@ function isDevLaunch() {
   return Boolean(process.defaultApp);
 }
 
-// 归一化路径，便于做前缀比较
-function normalizePath(value) {
-  return String(value || '')
-    .replace(/\//g, '\\')
-    .replace(/\\+$/, '')
-    .toLowerCase();
-}
+// 安装版判定：NSIS 会在安装根目录放卸载器，免安装 zip 版没有该文件。
+// 不能用安装目录判断，因为 2.1.3 起允许用户自定义安装目录。
+const UNINSTALLER_FILE_NAME = 'Uninstall 创新队考试系统.exe';
 
-// 判断目标路径是否位于指定目录之下
-function isUnderDirectory(targetPath, rootDir) {
-  const root = normalizePath(rootDir);
-  if (!root) {
+function isInstalledBuild() {
+  if (isDevLaunch()) {
+    return true;
+  }
+
+  try {
+    return fs.existsSync(path.join(path.dirname(process.execPath), UNINSTALLER_FILE_NAME));
+  } catch (err) {
     return false;
   }
-  return targetPath === root || targetPath.startsWith(root + '\\');
-}
-
-// 安装通道识别：allusers / currentuser；免安装（zip 解压）运行返回 null
-function resolveChannel() {
-  if (isDevLaunch()) {
-    return process.env.EXAM_UPDATE_CHANNEL || 'allusers';
-  }
-
-  const execPath = normalizePath(process.execPath);
-  const programFilesRoots = [process.env.ProgramFiles, process.env['ProgramFiles(x86)']];
-  for (const rootDir of programFilesRoots) {
-    if (isUnderDirectory(execPath, rootDir)) {
-      return 'allusers';
-    }
-  }
-
-  const userPrograms = normalizePath(process.env.LOCALAPPDATA) + '\\programs';
-  if (isUnderDirectory(execPath, userPrograms)) {
-    return 'currentuser';
-  }
-
-  return null;
 }
 
 // 取版本号数字段，忽略预发布与构建后缀
@@ -160,22 +137,22 @@ function delay(ms) {
   });
 }
 
-// 拉取通道配置；超时、非 200、解析失败都静默返回 null（只记日志，不打扰用户）
-async function fetchChannelConfig(server, channel) {
+// 拉取更新配置；超时、非 200、解析失败都静默返回 null（只记日志，不打扰用户）
+async function fetchUpdateConfig(server) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), CONFIG_TIMEOUT_MS);
   try {
-    const response = await net.fetch(`${server}/config/${channel}`, {
+    const response = await net.fetch(`${server}/config`, {
       cache: 'no-store',
       signal: controller.signal
     });
     if (!response || response.status !== 200) {
-      console.warn('[updater] 通道配置请求失败，状态码：', response && response.status);
+      console.warn('[updater] 更新配置请求失败，状态码：', response && response.status);
       return null;
     }
     return await response.json();
   } catch (err) {
-    console.warn('[updater] 通道配置请求异常：', err && err.message ? err.message : err);
+    console.warn('[updater] 更新配置请求异常：', err && err.message ? err.message : err);
     return null;
   } finally {
     clearTimeout(timer);
@@ -214,6 +191,11 @@ function configureAutoUpdater(config, isDev) {
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = false;
   autoUpdater.allowPrerelease = false;
+
+  if (!isDev) {
+    // 用户可能改过安装目录，更新时显式传回当前目录，避免静默安装回默认路径
+    autoUpdater.installDirectory = path.dirname(process.execPath);
+  }
 
   if (isDev) {
     autoUpdater.forceDevUpdateConfig = true;
@@ -605,7 +587,7 @@ async function downloadAndPromptInstall(params) {
   }
 }
 
-// 完整检测流程：阻塞判定 → 通道 → 拉配置 → 比版本 → 询问 → 交给下载流程
+// 完整检测流程：阻塞判定 → 安装版判定 → 拉配置 → 比版本 → 询问 → 交给下载流程
 // 返回结果对象，自动检查时调用方丢弃返回值即等于静默处理
 async function runCheck(rawOptions) {
   const actions = normalizeOptions(rawOptions);
@@ -621,18 +603,18 @@ async function runCheck(rawOptions) {
     return { status: 'dev-skipped', message: '开发态不检查更新' };
   }
 
-  const channel = resolveChannel();
-  if (!channel) {
+  if (!isInstalledBuild()) {
     console.log('[updater] 免安装版不支持自动更新');
     return { status: 'unsupported', message: '免安装版不支持自动更新，请下载安装包更新' };
   }
 
   const server = resolveServerUrl();
-  const config = await fetchChannelConfig(server, channel);
+  const config = await fetchUpdateConfig(server);
   if (!config || !config.version) {
     return { status: 'error', message: '检查更新失败，请稍后重试' };
   }
 
+  config.feedUrl = String(config.feedUrl || `${server}/update`).replace(/\/+$/, '');
   const remoteVersion = String(config.version).trim();
   const currentVersion = app.getVersion();
   if (compareVersions(remoteVersion, currentVersion) <= 0) {

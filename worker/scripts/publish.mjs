@@ -3,16 +3,16 @@
  * 把 electron-builder 产物上传到 R2（供 exam-updates Worker 分发）
  *
  * 用法：
- *   node worker/scripts/publish.mjs --channel allusers --dir d:\创新队考试系统\dist
+ *   node worker/scripts/publish.mjs --dir d:\创新队考试系统\dist
  *
  * 参数：
- *   --channel <allusers|currentuser>  必填，目标通道（R2 目录）
  *   --dir <path>                      产物目录，默认 <cwd>/dist
  *   --bucket <name>                   R2 桶名，默认 exam-updates
  *   --dry-run                         只打印上传计划，不执行
  *   --no-prune                        跳过发布后的旧版本清理
  *
- * 清理说明：上传完成后默认删除同通道下除 latest.yml、当前安装包与 blockmap 之外的所有对象。
+ * 清理说明：上传完成后默认删除桶内除 latest.yml、当前安装包与 blockmap 之外的所有对象，
+ * 包括已废弃的 allusers/、currentuser/ 通道目录。
  * 清理依赖 CLOUDFLARE_API_TOKEN 与 CLOUDFLARE_ACCOUNT_ID（GitHub Actions 已注入）；
  * 本地未设置时只打印警告并跳过，不影响发布结果。
  */
@@ -21,13 +21,10 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 
-const VALID_CHANNELS = ['allusers', 'currentuser'];
-
 // Cloudflare REST API 根地址，用于列举与删除 R2 对象（wrangler 无 list 子命令）
 const API_BASE = 'https://api.cloudflare.com/client/v4';
 
 const opts = {
-  channel: '',
   dir: path.join(process.cwd(), 'dist'),
   bucket: 'exam-updates',
   dryRun: false,
@@ -54,21 +51,15 @@ for (let i = 0; i < argv.length; i += 1) {
   const flag = eq === -1 ? arg : arg.slice(0, eq);
   const inlineValue = eq === -1 ? undefined : arg.slice(eq + 1);
 
-  if (flag === '--channel' || flag === '--dir' || flag === '--bucket') {
+  if (flag === '--dir' || flag === '--bucket') {
     const value = inlineValue !== undefined ? inlineValue : argv[++i];
     if (value === undefined || value === '') fail(`参数 ${flag} 缺少取值`);
-    if (flag === '--channel') opts.channel = value;
     if (flag === '--dir') opts.dir = value;
     if (flag === '--bucket') opts.bucket = value;
     continue;
   }
 
   fail(`未知参数：${arg}`);
-}
-
-if (!opts.channel) fail('缺少必填参数 --channel（allusers | currentuser）');
-if (!VALID_CHANNELS.includes(opts.channel)) {
-  fail(`--channel 只能是 ${VALID_CHANNELS.join(' | ')}，当前为 ${opts.channel}`);
 }
 
 // 统一成绝对路径，避免中文路径 / 相对路径出错
@@ -106,14 +97,13 @@ if (existsSync(blockmapPath)) {
 }
 
 console.log('');
-console.log(`发布通道：${opts.channel}`);
-console.log(`目标 R2  ：${opts.bucket}/${opts.channel}/`);
+console.log(`目标 R2  ：${opts.bucket}/`);
 console.log(`版本号   ：${version}`);
 console.log(`产物目录 ：${distDir}`);
 console.log('上传计划：');
 for (const item of plan) {
   const size = statSync(item.local).size;
-  const key = `${opts.bucket}/${opts.channel}/${item.name}`;
+  const key = `${opts.bucket}/${item.name}`;
   console.log(`  - ${item.name}  (${formatSize(size)})  ->  ${key}  [${item.contentType}]`);
 }
 console.log('');
@@ -125,7 +115,7 @@ if (opts.dryRun) {
 
 // ---------- 依次上传 ----------
 for (const item of plan) {
-  const key = `${opts.bucket}/${opts.channel}/${item.name}`;
+  const key = `${opts.bucket}/${item.name}`;
   console.log(`上传 ${item.name} ...`);
 
   // shell: true 用于在 Windows 上定位 wrangler.cmd；路径含空格时补引号
@@ -150,42 +140,42 @@ for (const item of plan) {
 }
 
 console.log('');
-console.log(`全部完成：${plan.length} 个对象已上传到 ${opts.bucket}/${opts.channel}/`);
+console.log(`全部完成：${plan.length} 个对象已上传到 ${opts.bucket}/`);
 
 // ---------- 清理旧版本 ----------
 if (opts.noPrune) {
   console.log('已指定 --no-prune，跳过旧版本清理。');
 } else {
-  await pruneOldVersions(plan.map((item) => `${opts.channel}/${item.name}`));
+  await pruneOldVersions(plan.map((item) => item.name));
 }
 
 // ---------- 清理与 API 工具 ----------
 /**
- * 删除同通道下不属于当前版本的对象，只保留本次上传的 latest.yml、安装包与 blockmap。
+ * 删除桶内不属于当前版本的对象，只保留本次上传的 latest.yml、安装包与 blockmap。
+ * 旧版的 allusers/、currentuser/ 通道目录也会在此时清理。
  * 缺少凭据或调用失败时只告警，不影响已完成的发布。
  */
 async function pruneOldVersions(keepKeys) {
   const token = process.env.CLOUDFLARE_API_TOKEN;
   const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
-  const prefix = `${opts.channel}/`;
 
   if (!token || !accountId) {
     console.warn('[跳过清理] 未设置 CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID，R2 中的旧版本文件仍会保留');
     return;
   }
 
-  console.log(`清理旧版本：列举 ${opts.bucket}/${prefix} ...`);
+  console.log(`清理旧版本：列举 ${opts.bucket}/ ...`);
 
   let objects;
   try {
-    objects = await listObjects(accountId, token, prefix);
+    objects = await listObjects(accountId, token, '');
   } catch (err) {
     console.warn(`[清理失败] 列举对象出错：${err.message}（上传已完成，旧文件未删除）`);
     return;
   }
 
   const keep = new Set(keepKeys);
-  const stale = objects.filter((obj) => obj.key.startsWith(prefix) && !keep.has(obj.key));
+  const stale = objects.filter((obj) => !keep.has(obj.key));
 
   if (stale.length === 0) {
     console.log('没有需要清理的旧版本文件。');
@@ -208,13 +198,14 @@ async function pruneOldVersions(keepKeys) {
   console.log(`清理完成：删除 ${deleted}/${stale.length} 个旧文件，释放 ${formatSize(freed)}`);
 }
 
-/** 按前缀分页列举通道下的所有对象 */
+/** 按前缀分页列举桶内对象 */
 async function listObjects(accountId, token, prefix) {
   const collected = [];
   let cursor = '';
 
   for (;;) {
-    const params = new URLSearchParams({ prefix, per_page: '1000' });
+    const params = new URLSearchParams({ per_page: '1000' });
+    if (prefix) params.set('prefix', prefix);
     if (cursor) params.set('cursor', cursor);
 
     const url = `${API_BASE}/accounts/${accountId}/r2/buckets/${encodeURIComponent(opts.bucket)}/objects?${params}`;
@@ -281,6 +272,6 @@ function formatSize(bytes) {
 
 function fail(message) {
   console.error(`[错误] ${message}`);
-  console.error('用法：node worker/scripts/publish.mjs --channel <allusers|currentuser> [--dir <产物目录>] [--bucket exam-updates] [--dry-run] [--no-prune]');
+  console.error('用法：node worker/scripts/publish.mjs [--dir <产物目录>] [--bucket exam-updates] [--dry-run] [--no-prune]');
   process.exit(1);
 }

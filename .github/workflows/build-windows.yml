@@ -43,28 +43,17 @@ jobs:
           "version=$version" >> $env:GITHUB_OUTPUT
           "tag=v$version" >> $env:GITHUB_OUTPUT
 
-      # 分通道构建：每个安装包构建完立即上传，保证该通道 latest.yml 指向正确的 exe
-      - name: Build per-machine installer
+      # 单一辅助安装包：安装时选择全机安装或当前用户安装
+      - name: Build installer
         shell: pwsh
         run: npm run dist
 
-      - name: Publish per-machine build to R2 (allusers)
+      - name: Publish build to R2
         shell: pwsh
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: node worker/scripts/publish.mjs --channel allusers --dir dist --bucket $env:R2_BUCKET
-
-      - name: Build per-user installer
-        shell: pwsh
-        run: npm run dist:user
-
-      - name: Publish per-user build to R2 (currentuser)
-        shell: pwsh
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: node worker/scripts/publish.mjs --channel currentuser --dir dist --bucket $env:R2_BUCKET
+        run: node worker/scripts/publish.mjs --dir dist --bucket $env:R2_BUCKET
 
       - name: Build portable zip
         shell: pwsh
@@ -92,9 +81,8 @@ jobs:
           # GitHub 会清除 release 附件名中的非 ASCII 字符，中文产物名会变成重名并导致上传 404，
           # 因此上传前先复制为 ASCII 文件名
           $labels = @{
-            '全机安装'     = 'Setup-perMachine'
-            '当前用户安装' = 'Setup-perUser'
-            '免安装'       = 'Portable'
+            '安装包' = 'Setup'
+            '免安装' = 'Portable'
           }
 
           $files = @(Get-ChildItem -Path dist -File | Where-Object { ($_.Extension -in '.exe', '.zip') -and ($_.Name -notlike '*__uninstaller*') })

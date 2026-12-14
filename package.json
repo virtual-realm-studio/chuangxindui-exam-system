@@ -1,16 +1,15 @@
 {
   "name": "chuangxindui-exam-system",
   "productName": "创新队考试系统",
-  "version": "2.1.2",
+  "version": "2.1.3",
   "main": "main.js",
   "author": "创新队",
   "license": "GNU Affero General Public License v3.0",
   "scripts": {
     "start": "electron .",
-    "dist": "electron-builder --win nsis --x64 -c.nsis.perMachine=true -c.nsis.artifactName=\"创新队考试系统-全机安装-${version}.exe\" --publish never",
-    "dist:user": "electron-builder --win nsis --x64 -c.nsis.perMachine=false -c.nsis.artifactName=\"创新队考试系统-当前用户安装-${version}.exe\" --publish never",
+    "dist": "electron-builder --win nsis --x64 --publish never",
     "dist:zip": "electron-builder --win zip --x64 -c.win.artifactName=\"创新队考试系统-免安装-${version}.zip\" --publish never",
-    "dist:all": "npm run dist && npm run dist:user && npm run dist:zip",
+    "dist:all": "npm run dist && npm run dist:zip",
     "test:build:app": "electron-builder --win --x64 --dir --publish never",
     "test:build:worker": "npm --prefix worker run build",
     "test:e2e": "playwright test",
@@ -83,15 +82,17 @@
       ]
     },
     "nsis": {
-      "oneClick": true,
-      "perMachine": true,
+      "oneClick": false,
+      "perMachine": false,
       "allowElevation": true,
+      "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "runAfterFinish": true,
+      "language": "2052",
       "shortcutName": "创新队考试系统",
       "uninstallDisplayName": "创新队考试系统",
-      "artifactName": "创新队考试系统-Setup-${version}.exe"
+      "artifactName": "创新队考试系统-安装包-${version}.exe"
     }
   },
   "devDependencies": {

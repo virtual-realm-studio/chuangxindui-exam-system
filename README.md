@@ -2,7 +2,7 @@
 
 基于 Electron 的 Windows 考试客户端。启动后进入主界面（非全屏、无巡检），由用户选择或创建考试；进入考试后自动全屏并开启键盘锁定与窗口置顶巡检，退出考试回到主界面，应用常驻托盘。
 
-- 当前版本：`2.1.2`
+- 当前版本：`2.1.3`
 - 应用标识：`org.cxdx.kh`（开发态使用独立标识 `org.cxdx.kh.dev`）
 - 许可证：GNU Affero General Public License v3.0（见 [LICENSE](LICENSE)）
 
@@ -14,11 +14,13 @@
 
 | 安装包 | 适用场景 | 说明 |
 | --- | --- | --- |
-| 全机安装 | 机房、多人共用电脑 | 需要管理员权限，安装到 `Program Files`，本机所有用户可用 |
-| 当前用户安装 | 个人电脑、无管理员权限 | 安装到当前用户目录，仅该用户可用 |
+| 安装包 | 机房、多人共用电脑或个人电脑 | 安装时选择「仅当前用户」或「所有用户」，可修改安装目录 |
 | 免安装 zip | 临时使用、不允许安装 | 解压后直接运行目录内的 exe，不支持自动更新 |
 
-- 应用需要管理员权限运行，首次启动可能出现 UAC 提示，请选择「是」；拒绝提权时应用会提示后退出。
+- 安装器默认以当前用户权限启动，只有选择「所有用户」安装时才触发 UAC；两种安装方式都允许修改安装目录。
+- 安装时可分别勾选是否创建桌面快捷方式和开始菜单快捷方式，默认勾选；不勾选则不创建。
+- 卸载时可选择是否同时删除应用数据，默认勾选；删除范围包括当前用户的考试配置、设置与更新缓存。
+- 应用运行时仍需管理员权限，与安装方式无关；首次启动可能出现 UAC 提示，请选择「是」；拒绝提权时应用会提示后退出。
 - 安装版可在设置中检测更新；免安装版需手动下载新包覆盖。
 
 ### 主界面与考试管理
@@ -146,7 +148,7 @@
 .
 ├─ main.js                    主进程：窗口、托盘、提权、IPC、会话权限、考试配置导入导出
 ├─ exam-window.js             考试窗口：全屏、键盘白名单、置顶巡检、加载失败处理
-├─ updater.js                 自动更新：检测、通道、下载进度、重启安装
+├─ updater.js                 自动更新：检测、下载进度、重启安装
 ├─ update-window.js           独立下载进度窗口
 ├─ update-progress.html       下载进度界面
 ├─ update-progress-preload.js 下载进度窗口 preload
@@ -166,14 +168,15 @@
 ├─ resources/
 │  └─ topmost-guard.ps1       第三方窗口置顶巡检脚本（打包后随 extraResources 落盘）
 ├─ build/
-│  └─ icon.ico                安装包与窗口图标
+│  ├─ icon.ico                安装包与窗口图标
+│  └─ installer.nsh           NSIS 自定义页面：快捷方式选项、卸载数据选项
 ├─ worker/                    更新分发服务（与主项目隔离）
 │  ├─ package.json            Worker 构建与部署脚本
 │  ├─ wrangler.toml           Worker 路由与 R2 绑定
 │  ├─ src/index.js            只读分发接口
 │  └─ scripts/publish.mjs     产物上传 R2 并清理历史版本
 ├─ .github/workflows/
-│  ├─ build-windows.yml       构建三产物、发布 R2 与 GitHub Release
+│  ├─ build-windows.yml       构建安装包与免安装版、发布 R2 与 GitHub Release
 │  ├─ e2e.yml                 push / PR 自动运行 E2E 测试
 │  └─ upstream-sync.yml       fork 仓库定时同步上游
 └─ dev-app-update.yml         开发态更新配置
@@ -218,7 +221,7 @@ npm run test:e2e
   - 主界面：新建/编辑/删除、主题与关闭行为持久化、关于弹窗、导航与 DevTools 限制；
   - 考试配置：导出补全扩展名、冲突覆盖/副本/取消、非法与超大文件、启动参数与第二实例导入；
   - 考试窗口：全屏置顶、快捷键白名单与失焦放行、`Alt+F4` 退出、剪贴板/右键/拖拽、窗口与危险协议拦截、加载失败处理；
-  - 更新 Worker：用内存 R2 绑定直接调用 Worker `fetch`，覆盖健康检查、CORS、通道白名单、`latest.yml` 解析、HEAD、Range 断点续传、非法文件名与 404/405/416 响应。
+  - 更新 Worker：用内存 R2 绑定直接调用 Worker `fetch`，覆盖健康检查、CORS、旧通道地址 302、`latest.yml` 解析、HEAD、Range 断点续传、非法文件名与 404/405/416 响应。
 - 构建检查：`npm run test:build:app` 用 electron-builder 生成免安装目录，`npm run test:build:worker` 用 `wrangler deploy --dry-run` 验证 Worker 能打包；CI 在跑用例前会依次执行两者。
 - 测试进程会设置 `EXAM_E2E=1`，跳过 UAC 提权、自动更新与置顶巡检脚本，并为每个用例使用独立临时数据目录；正常启动不受影响。
 - 测试报告输出到 `playwright-report/`，失败上下文输出到 `test-results/`，两者均已加入 `.gitignore`。
@@ -228,7 +231,6 @@ npm run test:e2e
 | 变量 | 说明 | 默认值 |
 | --- | --- | --- |
 | `EXAM_UPDATE_SERVER` | 更新服务根地址，覆盖默认值 | `https://ks.cxdx.dpdns.org` |
-| `EXAM_UPDATE_CHANNEL` | 开发态模拟安装通道：`allusers` / `currentuser` | `allusers` |
 | `EXAM_UPDATE_FORCE_DEV` | 设为 `1` 时开发态也执行更新检测 | 未设置 |
 | `EXAM_DATA_DIR` | 覆盖本地数据目录，供测试或临时脚本使用 | 未设置，使用 `userData` |
 | `EXAM_ALLOW_REMOTE_DEBUG` | 设为 `1` 时保留远程调试端口（E2E 使用） | 未设置 |
@@ -237,16 +239,16 @@ npm run test:e2e
 ## 打包
 
 ```powershell
-npm run dist       # 全机安装（perMachine），输出 创新队考试系统-全机安装-<version>.exe
-npm run dist:user  # 当前用户安装，输出 创新队考试系统-当前用户安装-<version>.exe
+npm run dist       # 辅助安装包，输出 创新队考试系统-安装包-<version>.exe
 npm run dist:zip   # 免安装，输出 创新队考试系统-免安装-<version>.zip
-npm run dist:all   # 依次构建以上三个产物
+npm run dist:all   # 依次构建以上两个产物
 ```
 
 - 所有命令均带 `--publish never`，不会隐式发布。
-- 产物输出到 `dist/`，同时生成 `latest.yml` 与 `.blockmap`，供 electron-updater 使用。
-- 安装包为 NSIS oneClick，安装后自动创建桌面与开始菜单快捷方式。
-- 全机安装与当前用户安装都会注册 `.cxdkh` 文件关联，双击考试配置文件即可启动应用并导入。
+- 产物输出到 `dist/`，安装包同时生成 `latest.yml` 与 `.blockmap`，供 electron-updater 使用。
+- 安装包为 NSIS 辅助安装（`oneClick: false`）：安装时选择当前用户或所有用户、修改安装目录，并勾选是否创建桌面/开始菜单快捷方式；安装器界面为简体中文。
+- 默认以当前用户权限启动安装器，只有选择全机安装时才请求 UAC。
+- 两种安装方式都会注册 `.cxdkh` 文件关联，双击考试配置文件即可启动应用并导入；卸载时可选择是否删除应用数据（默认删除）。
 - 免安装 zip 不写注册表，双击 `.cxdkh` 不会自动关联，需使用主界面「导入考试」按钮。
 - 若在中文路径、杀软实时防护开启的环境下构建失败（`EPERM`、`Can't open output file`），可先 `win-unpacked` 打包，再用 `electron-builder --prepackaged` 在临时 ASCII 目录输出，最后重命名产物。
 
@@ -255,11 +257,11 @@ npm run dist:all   # 依次构建以上三个产物
 ### 客户端流程
 
 1. 启动 5 秒后自动检测一次（仅启动时检测，不轮询）；设置页可手动检测。
-2. 识别安装通道：可执行文件位于 `Program Files` 为 `allusers`，位于 `%LOCALAPPDATA%\Programs` 为 `currentuser`；免安装 zip 版返回不支持。
-3. 请求 `GET <server>/config/<channel>` 获取版本号、`feedUrl` 与更新说明，与本地版本逐段比较。
+2. 识别安装版：安装根目录存在 `Uninstall 创新队考试系统.exe` 即视为安装版；免安装 zip 版返回不支持。允许自定义安装目录后不再用路径判断。
+3. 请求 `GET <server>/config` 获取版本号、`feedUrl` 与更新说明，与本地版本逐段比较。
 4. 有新版本时弹窗询问，确认后创建独立下载进度窗口，停止全屏巡检并隐藏主窗口。
 5. 下载支持实时进度、任务栏进度、取消与失败重试；完成后二次确认「立即重启 / 稍后」。
-6. 选择立即重启则调用 `quitAndInstall`，并设 30 秒看门狗：若进程未退出则恢复主界面，避免更新流程锁死考试入口。
+6. 选择立即重启则调用 `quitAndInstall`，并把当前安装目录传给安装器，避免自定义目录在更新后丢失；同时设 30 秒看门狗：若进程未退出则恢复主界面，避免更新流程锁死考试入口。
 7. 考试中或更新流程中不触发检测，避免打断考试。
 
 ### 更新服务（Cloudflare Worker + R2）
@@ -267,30 +269,32 @@ npm run dist:all   # 依次构建以上三个产物
 | 接口 | 说明 |
 | --- | --- |
 | `GET /health` | 健康检查 |
-| `GET /config/:channel` | 解析 `latest.yml`，返回 `channel`、`version`、`feedUrl`、`downloadUrl`、`releasedAt` |
-| `GET /update/:channel/latest.yml` | 原样返回清单，`no-store` |
-| `GET\|HEAD /update/:channel/:file` | 分发安装包与 blockmap，支持 Range 断点续传 |
+| `GET /config` | 解析 `latest.yml`，返回 `version`、`feedUrl`、`downloadUrl`、`releasedAt` |
+| `GET /update/latest.yml` | 原样返回清单，`no-store` |
+| `GET\|HEAD /update/:file` | 分发安装包与 blockmap，支持 Range 断点续传 |
+| `GET /config/:channel` | 旧版带通道地址，302 到 `/config` |
+| `GET /update/:channel/latest.yml` | 旧版带通道地址，302 到 `/update/latest.yml` |
+| `GET\|HEAD /update/:channel/:file` | 旧版带通道地址，302 到 `/update/:file` |
+| `GET /update/:channel` | 旧版通道根地址，302 到 `/update` |
 
-- 通道白名单：`allusers`、`currentuser`。
-- R2 键结构：`<channel>/latest.yml`、`<channel>/<安装包或 blockmap 文件名>`。
+- 已取消 `allusers` / `currentuser` 通道，所有安装版共用一个更新源；旧版客户端请求带通道地址时由 Worker 302 到新地址，仍可正常检查与下载更新。
+- R2 键结构：根目录下的 `latest.yml`、安装包与 blockmap。
 - `worker/wrangler.toml` 绑定 R2 桶 `exam-updates`，并以 `ks.cxdx.dpdns.org` 作为自定义域（`workers.dev` 域名在国内不可直连）。
 
 ### 发布到 R2
 
 ```powershell
-node worker/scripts/publish.mjs --channel allusers --dir dist
-node worker/scripts/publish.mjs --channel currentuser --dir dist
+node worker/scripts/publish.mjs --dir dist
 ```
 
 | 参数 | 说明 |
 | --- | --- |
-| `--channel` | 必填，`allusers` 或 `currentuser` |
 | `--dir` | 产物目录，默认 `<cwd>/dist` |
 | `--bucket` | R2 桶名，默认 `exam-updates` |
 | `--dry-run` | 只打印上传计划 |
 | `--no-prune` | 跳过发布后的历史版本清理 |
 
-上传 `latest.yml`、安装包与 blockmap 后，脚本会列举同通道全部对象，删除不在本次发布清单中的历史版本，仅保留最新一套文件。清理依赖 `CLOUDFLARE_API_TOKEN` 与 `CLOUDFLARE_ACCOUNT_ID`，缺失时只打印警告，不阻塞发布。
+上传 `latest.yml`、安装包与 blockmap 后，脚本会列举桶内全部对象，删除不在本次发布清单中的历史版本与已废弃的通道目录，仅保留最新一套文件。清理依赖 `CLOUDFLARE_API_TOKEN` 与 `CLOUDFLARE_ACCOUNT_ID`，缺失时只打印警告，不阻塞发布。
 
 ## GitHub Actions
 
@@ -300,7 +304,7 @@ node worker/scripts/publish.mjs --channel currentuser --dir dist
 
 1. 检出代码、安装 Node 24 与依赖，安装 `wrangler`
 2. 读取 `package.json` 版本号，生成 `v<version>` 标签
-3. 分通道构建：`npm run dist` → 上传 `allusers`；`npm run dist:user` → 上传 `currentuser`
+3. 构建单一辅助安装包：`npm run dist` → 上传 R2 根目录
 4. `npm run dist:zip` 构建免安装版
 5. `wrangler deploy` 部署更新 Worker
 6. 创建或更新 GitHub Release，并以 ASCII 文件名上传 `.exe` / `.zip`
@@ -330,12 +334,15 @@ node worker/scripts/publish.mjs --channel currentuser --dir dist
 
 - 路径：`%APPDATA%\创新队考试系统\data.json`（`app.getPath('userData')`）。
 - 内容：考试列表（含内置考试）、主题与关闭行为。
+- 更新缓存：`%LOCALAPPDATA%\chuangxindui-exam-system-updater`。
+- 卸载时勾选「同时删除应用数据」会删除当前用户的上述数据与更新缓存；不勾选则保留。
 - 写入采用临时文件 + 重命名的原子方式，失败时退化为直接写入；文件损坏会自动备份为 `data.json.bak-<时间戳>` 后重建默认数据。
 
 ## 已知限制
 
 - `Alt+Tab`、`Win`、`Ctrl+Alt+Del` 等系统级快捷键由操作系统优先处理，应用层无法拦截。
 - 全屏置顶巡检会处理第三方窗口，输入法候选框、任务栏、开始菜单及本应用弹窗会在排除名单内。
+- 当前用户安装只降低安装阶段权限，应用运行仍需管理员权限；首次启动仍可能出现 UAC。
 - 免安装 zip 版不支持自动更新，需下载安装包升级。
 - 免安装 zip 版无 `.cxdkh` 文件关联，双击配置文件无法自动导入，需用主界面「导入考试」按钮手动导入。
 - 客户端启用内容保护会导致第三方软件无法捕获考试窗口画面，当前已按要求放开（`setContentProtection(false)`）。

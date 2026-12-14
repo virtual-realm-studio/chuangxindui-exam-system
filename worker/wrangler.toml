@@ -8,7 +8,7 @@ compatibility_date = "2026-12-04"
 pattern = "ks.cxdx.dpdns.org"
 custom_domain = true
 
-# 桶内按通道分目录：allusers/ 与 currentuser/
+# 桶内为单通道结构：latest.yml、安装包与 blockmap 直接放在桶根目录
 [[r2_buckets]]
 binding = "UPDATES"
 bucket_name = "exam-updates"
