@@ -18,11 +18,7 @@
   !macroend
 
   Function ShortcutOptionsPage
-    ; 自动更新等带 --updated 的静默升级不打扰用户
-    ${if} ${isUpdated}
-      Abort
-    ${endif}
-
+    ; 静默更新不会显示页面，因此这里不额外判断 --updated
     !insertmacro MUI_HEADER_TEXT "选择附加任务" "选择是否创建桌面和开始菜单快捷方式。"
 
     nsDialogs::Create 1018
