@@ -26,17 +26,20 @@ function isDevLaunch() {
   return Boolean(process.defaultApp);
 }
 
-// 安装版判定：NSIS 会在安装根目录放卸载器，免安装 zip 版没有该文件。
-// 不能用安装目录判断，因为 2.1.3 起允许用户自定义安装目录。
-const UNINSTALLER_FILE_NAME = 'Uninstall 创新队考试系统.exe';
-
+// 安装版判定：NSIS 会在安装根目录放 Uninstall *.exe，免安装 zip 版没有该文件。
+// 不能用安装目录判断，因为 2.1.3 起允许用户自定义安装目录；
+// 也不能写死中文名，electron-builder 可能把产物文件名转成 ASCII。
 function isInstalledBuild() {
   if (isDevLaunch()) {
     return true;
   }
 
   try {
-    return fs.existsSync(path.join(path.dirname(process.execPath), UNINSTALLER_FILE_NAME));
+    const installDir = path.dirname(process.execPath);
+    return fs.readdirSync(installDir).some((name) => {
+      const lower = name.toLowerCase();
+      return lower.startsWith('uninstall ') && lower.endsWith('.exe');
+    });
   } catch (err) {
     return false;
   }
