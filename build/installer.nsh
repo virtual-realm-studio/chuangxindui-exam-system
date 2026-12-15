@@ -5,14 +5,12 @@
 !include "nsDialogs.nsh"
 !include "LogicLib.nsh"
 
-Var createDesktopShortcutChoice
-Var createStartMenuShortcutChoice
-Var desktopShortcutCheckbox
-Var startMenuShortcutCheckbox
-Var deleteAppDataChoice
-Var deleteAppDataCheckbox
-
 !ifndef BUILD_UNINSTALLER
+  Var createDesktopShortcutChoice
+  Var createStartMenuShortcutChoice
+  Var desktopShortcutCheckbox
+  Var startMenuShortcutCheckbox
+
   ; 安装器：快捷方式选项默认勾选
   !macro customInit
     StrCpy $createDesktopShortcutChoice "1"
@@ -75,6 +73,9 @@ Var deleteAppDataCheckbox
 !endif
 
 !ifdef BUILD_UNINSTALLER
+  Var deleteAppDataChoice
+  Var deleteAppDataCheckbox
+
   ; 卸载器：默认勾选同时删除应用数据
   !macro customUnInit
     StrCpy $deleteAppDataChoice "1"
@@ -117,6 +118,9 @@ Var deleteAppDataCheckbox
       ${if} $installMode == "all"
         SetShellVarContext current
       ${endif}
+      ; Electron userData 使用 main.js 设置的 app.setName()，与 NSIS 的 APP_FILENAME 不同
+      RMDir /r "$APPDATA\创新队考试系统"
+      RMDir /r "$LOCALAPPDATA\创新队考试系统"
       RMDir /r "$APPDATA\${APP_FILENAME}"
       RMDir /r "$LOCALAPPDATA\${APP_FILENAME}"
       !ifdef APP_PRODUCT_FILENAME
