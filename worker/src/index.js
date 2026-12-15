@@ -3,15 +3,14 @@
  *
  * 只读接口：
  *   GET  /health
- *   GET  /config/:channel
- *   GET  /update/:channel/latest.yml
- *   GET|HEAD /update/:channel/:file
+ *   GET  /config
+ *   GET  /update/latest.yml
+ *   GET|HEAD /update/:file
  *
- * R2 键结构：<channel>/latest.yml、<channel>/<安装包或 blockmap 文件名>
+ * 兼容旧版客户端：带通道的 /config/:channel 与 /update/:channel/... 一律 302 到无通道地址。
+ *
+ * R2 键结构：latest.yml、<安装包或 blockmap 文件名>
  */
-
-// 通道白名单
-const CHANNELS = new Set(['allusers', 'currentuser']);
 
 // 所有响应统一附加的 CORS 头
 const CORS_HEADERS = {
@@ -40,47 +39,59 @@ export default {
       return json(200, { ok: true });
     }
 
-    // GET /config/:channel
-    if (segments.length === 2 && segments[0] === 'config') {
-      const channel = safeDecode(segments[1]);
-      if (!CHANNELS.has(channel)) return json(404, { error: '未知通道', channel });
-      return getConfig(request, env, channel);
+    // GET /config 与旧版 GET /config/:channel
+    if (segments[0] === 'config') {
+      if (segments.length === 1) {
+        return getConfig(request, env);
+      }
+      if (segments.length === 2) {
+        return redirectTo(url, '/config');
+      }
     }
 
-    // GET|HEAD /update/:channel/latest.yml 与 /update/:channel/:file
-    if (segments.length === 3 && segments[0] === 'update') {
-      const channel = safeDecode(segments[1]);
-      if (!CHANNELS.has(channel)) return json(404, { error: '未知通道', channel });
+    // GET|HEAD /update/latest.yml、/update/:file 与旧版 /update/:channel/...
+    if (segments[0] === 'update') {
+      if (segments.length === 2) {
+        const name = safeDecode(segments[1]);
 
-      const name = safeDecode(segments[2]);
-      if (name === 'latest.yml') {
-        return getLatestYml(request, env, channel);
+        // 旧版客户端可能直接请求 /update/<channel>，统一回到新的更新根地址
+        if (name === 'allusers' || name === 'currentuser') {
+          return redirectTo(url, '/update');
+        }
+
+        if (name === 'latest.yml') {
+          return getLatestYml(request, env);
+        }
+        return getFile(request, env, name);
       }
-      return getFile(request, env, channel, name);
+
+      if (segments.length === 3) {
+        // 旧版带通道文件地址：保留原编码，直接改为无通道地址
+        return redirectTo(url, `/update/${segments[2]}`);
+      }
     }
 
     return json(404, { error: '未知路径' });
   },
 };
 
-/** 读取 <channel>/latest.yml 并解析出 electron-updater 需要的信息 */
-async function getConfig(request, env, channel) {
-  const obj = await env.UPDATES.get(`${channel}/latest.yml`);
-  if (!obj) return json(404, { error: 'latest.yml 不存在', channel });
+/** 读取根目录 latest.yml 并解析出 electron-updater 需要的信息 */
+async function getConfig(request, env) {
+  const obj = await env.UPDATES.get('latest.yml');
+  if (!obj) return json(404, { error: 'latest.yml 不存在' });
 
   const text = await obj.text();
   const version = pickField(text, /^version:[ \t]*(.+)$/m);
   const filePath = pickField(text, /^path:[ \t]*(.+)$/m);
   const releaseDate = pickField(text, /^releaseDate:[ \t]*(.+)$/m);
 
-  if (!version) return json(404, { error: 'latest.yml 未解析出 version', channel });
+  if (!version) return json(404, { error: 'latest.yml 未解析出 version' });
 
   const origin = new URL(request.url).origin;
-  const feedUrl = `${origin}/update/${channel}`;
+  const feedUrl = `${origin}/update`;
   const downloadUrl = filePath ? `${feedUrl}/${encodeURIComponent(filePath)}` : null;
 
   return json(200, {
-    channel,
     version,
     notes: '',
     feedUrl,
@@ -90,9 +101,9 @@ async function getConfig(request, env, channel) {
 }
 
 /** 原样返回 latest.yml（不缓存，避免客户端拿到旧版本号） */
-async function getLatestYml(request, env, channel) {
-  const obj = await env.UPDATES.get(`${channel}/latest.yml`);
-  if (!obj) return json(404, { error: 'latest.yml 不存在', channel });
+async function getLatestYml(request, env) {
+  const obj = await env.UPDATES.get('latest.yml');
+  if (!obj) return json(404, { error: 'latest.yml 不存在' });
 
   const text = await obj.text();
   const headers = {
@@ -105,15 +116,14 @@ async function getLatestYml(request, env, channel) {
 }
 
 /** 返回安装包 / blockmap，支持 Range 断点续传 */
-async function getFile(request, env, channel, fileName) {
+async function getFile(request, env, fileName) {
   if (!isSafeFileName(fileName)) return json(400, { error: '非法文件名' });
 
-  const key = `${channel}/${fileName}`;
   const rangeHeader = request.headers.get('Range');
 
   // HEAD：只取元信息
   if (request.method === 'HEAD') {
-    const meta = await env.UPDATES.head(key);
+    const meta = await env.UPDATES.head(fileName);
     if (!meta) return json(404, { error: '文件不存在', fileName });
 
     return new Response(null, { status: 200, headers: fileHeaders(meta.size, meta.httpEtag) });
@@ -121,14 +131,14 @@ async function getFile(request, env, channel, fileName) {
 
   // 无 Range：整文件返回
   if (!rangeHeader) {
-    const obj = await env.UPDATES.get(key);
+    const obj = await env.UPDATES.get(fileName);
     if (!obj) return json(404, { error: '文件不存在', fileName });
 
     return new Response(obj.body, { status: 200, headers: fileHeaders(obj.size, obj.httpEtag) });
   }
 
   // 带 Range：先取总长度，再按区间读取
-  const meta = await env.UPDATES.head(key);
+  const meta = await env.UPDATES.head(fileName);
   if (!meta) return json(404, { error: '文件不存在', fileName });
 
   const total = meta.size;
@@ -144,7 +154,7 @@ async function getFile(request, env, channel, fileName) {
     });
   }
 
-  const obj = await env.UPDATES.get(key, {
+  const obj = await env.UPDATES.get(fileName, {
     range: { offset: range.start, length: range.length },
   });
   if (!obj) return json(404, { error: '文件不存在', fileName });
@@ -153,6 +163,18 @@ async function getFile(request, env, channel, fileName) {
   headers['Content-Range'] = `bytes ${range.start}-${range.end}/${total}`;
 
   return new Response(obj.body, { status: 206, headers });
+}
+
+/** 302 到无通道地址，保留原查询参数 */
+function redirectTo(url, pathname) {
+  return new Response(null, {
+    status: 302,
+    headers: {
+      ...CORS_HEADERS,
+      Location: `${url.origin}${pathname}${url.search}`,
+      'Cache-Control': 'no-store',
+    },
+  });
 }
 
 /** 文件类响应的公共头 */

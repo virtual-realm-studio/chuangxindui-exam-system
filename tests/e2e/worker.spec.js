@@ -9,11 +9,12 @@ const WORKER_MODULE = pathToFileURL(
   path.join(__dirname, '..', '..', 'worker', 'src', 'index.js')
 ).href;
 
+const INSTALLER_NAME = '创新队考试系统-安装包-2.1.3.exe';
 const LATEST_YML = [
-  'version: 2.1.0',
-  'path: 创新队考试系统-全机安装-2.1.0.exe',
+  'version: 2.1.3',
+  `path: ${INSTALLER_NAME}`,
   'sha512: abcdef',
-  'releaseDate: 2026-12-07T00:00:00.000Z'
+  'releaseDate: 2026-12-14T00:00:00.000Z'
 ].join('\n');
 
 // 以内存 Map 模拟 R2 绑定，覆盖 get（含 Range）与 head 两种读取方式
@@ -76,12 +77,8 @@ function dispatch(bucket, pathname, init) {
 
 function seededBucket() {
   return createBucket({
-    'allusers/latest.yml': LATEST_YML,
-    'allusers/创新队考试系统-全机安装-2.1.0.exe': Buffer.from('0123456789abcdef'),
-    'currentuser/latest.yml': [
-      'version: 2.1.0',
-      'path: 创新队考试系统-当前用户安装-2.1.0.exe'
-    ].join('\n')
+    'latest.yml': LATEST_YML,
+    [INSTALLER_NAME]: Buffer.from('0123456789abcdef')
   });
 }
 
@@ -103,61 +100,79 @@ test('健康检查、预检请求与非读取方法', async () => {
   expect(await post.json()).toEqual({ error: 'method not allowed' });
 });
 
-test('未知路径与未知通道返回 404', async () => {
+test('未知路径返回 404', async () => {
   const bucket = seededBucket();
 
   const unknownPath = await dispatch(bucket, '/not-found');
   expect(unknownPath.status).toBe(404);
   expect(await unknownPath.json()).toEqual({ error: '未知路径' });
+});
 
-  const unknownChannel = await dispatch(bucket, '/config/preview');
-  expect(unknownChannel.status).toBe(404);
-  expect(await unknownChannel.json()).toEqual({ error: '未知通道', channel: 'preview' });
+test('旧版带通道地址 302 到无通道地址', async () => {
+  const bucket = seededBucket();
+
+  const config = await dispatch(bucket, '/config/allusers');
+  expect(config.status).toBe(302);
+  expect(config.headers.get('Location')).toBe('https://ks.example.com/config');
+  expect(config.headers.get('Access-Control-Allow-Origin')).toBe('*');
+
+  const latest = await dispatch(bucket, '/update/allusers/latest.yml');
+  expect(latest.status).toBe(302);
+  expect(latest.headers.get('Location')).toBe('https://ks.example.com/update/latest.yml');
+
+  const filePath = `/update/currentuser/${encodeURIComponent(INSTALLER_NAME)}`;
+  const file = await dispatch(bucket, filePath);
+  expect(file.status).toBe(302);
+  expect(file.headers.get('Location')).toBe(
+    `https://ks.example.com/update/${encodeURIComponent(INSTALLER_NAME)}`
+  );
+
+  const channelOnly = await dispatch(bucket, '/update/allusers?from=old');
+  expect(channelOnly.status).toBe(302);
+  expect(channelOnly.headers.get('Location')).toBe('https://ks.example.com/update?from=old');
+
+  const configWithQuery = await dispatch(bucket, '/config/currentuser?x=1');
+  expect(configWithQuery.status).toBe(302);
+  expect(configWithQuery.headers.get('Location')).toBe('https://ks.example.com/config?x=1');
 });
 
 test('配置接口解析 latest.yml 并生成更新地址', async () => {
   const bucket = seededBucket();
 
-  const response = await dispatch(bucket, '/config/allusers');
+  const response = await dispatch(bucket, '/config');
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({
-    channel: 'allusers',
-    version: '2.1.0',
+    version: '2.1.3',
     notes: '',
-    feedUrl: 'https://ks.example.com/update/allusers',
-    downloadUrl:
-      'https://ks.example.com/update/allusers/' +
-      encodeURIComponent('创新队考试系统-全机安装-2.1.0.exe'),
-    releasedAt: '2026-12-07T00:00:00.000Z'
+    feedUrl: 'https://ks.example.com/update',
+    downloadUrl: `https://ks.example.com/update/${encodeURIComponent(INSTALLER_NAME)}`,
+    releasedAt: '2026-12-14T00:00:00.000Z'
   });
 });
 
 test('配置接口对缺失 latest.yml 或缺失 version 返回 404', async () => {
-  const missing = await dispatch(createBucket(), '/config/allusers');
+  const missing = await dispatch(createBucket(), '/config');
   expect(missing.status).toBe(404);
-  expect(await missing.json()).toEqual({ error: 'latest.yml 不存在', channel: 'allusers' });
+  expect(await missing.json()).toEqual({ error: 'latest.yml 不存在' });
 
   const invalid = await dispatch(
-    createBucket({ 'currentuser/latest.yml': 'path: setup.exe' }),
-    '/config/currentuser'
+    createBucket({ 'latest.yml': 'path: setup.exe' }),
+    '/config'
   );
   expect(invalid.status).toBe(404);
-  expect(await invalid.json()).toEqual({
-    error: 'latest.yml 未解析出 version',
-    channel: 'currentuser'
-  });
+  expect(await invalid.json()).toEqual({ error: 'latest.yml 未解析出 version' });
 });
 
 test('latest.yml 原样返回且不缓存，HEAD 不带正文', async () => {
   const bucket = seededBucket();
 
-  const getResponse = await dispatch(bucket, '/update/allusers/latest.yml');
+  const getResponse = await dispatch(bucket, '/update/latest.yml');
   expect(getResponse.status).toBe(200);
   expect(await getResponse.text()).toBe(LATEST_YML);
   expect(getResponse.headers.get('Content-Type')).toBe('text/yaml; charset=utf-8');
   expect(getResponse.headers.get('Cache-Control')).toBe('no-store');
 
-  const headResponse = await dispatch(bucket, '/update/allusers/latest.yml', {
+  const headResponse = await dispatch(bucket, '/update/latest.yml', {
     method: 'HEAD'
   });
   expect(headResponse.status).toBe(200);
@@ -167,7 +182,7 @@ test('latest.yml 原样返回且不缓存，HEAD 不带正文', async () => {
 
 test('文件下载返回完整内容、长度与缓存头', async () => {
   const bucket = seededBucket();
-  const filePath = `/update/allusers/${encodeURIComponent('创新队考试系统-全机安装-2.1.0.exe')}`;
+  const filePath = `/update/${encodeURIComponent(INSTALLER_NAME)}`;
 
   const response = await dispatch(bucket, filePath);
   expect(response.status).toBe(200);
@@ -181,13 +196,13 @@ test('文件下载返回完整内容、长度与缓存头', async () => {
 test('文件 HEAD 只返回元信息', async () => {
   const bucket = seededBucket();
 
-  const response = await dispatch(bucket, '/update/allusers/exam.exe', { method: 'HEAD' });
+  const response = await dispatch(bucket, '/update/exam.exe', { method: 'HEAD' });
   expect(response.status).toBe(404);
   expect(await response.json()).toEqual({ error: '文件不存在', fileName: 'exam.exe' });
 
   const headResponse = await dispatch(
     bucket,
-    `/update/allusers/${encodeURIComponent('创新队考试系统-全机安装-2.1.0.exe')}`,
+    `/update/${encodeURIComponent(INSTALLER_NAME)}`,
     { method: 'HEAD' }
   );
   expect(headResponse.status).toBe(200);
@@ -198,7 +213,7 @@ test('文件 HEAD 只返回元信息', async () => {
 
 test('Range 支持闭区间、开放区间与后缀区间', async () => {
   const bucket = seededBucket();
-  const filePath = `/update/allusers/${encodeURIComponent('创新队考试系统-全机安装-2.1.0.exe')}`;
+  const filePath = `/update/${encodeURIComponent(INSTALLER_NAME)}`;
 
   const closed = await dispatch(bucket, filePath, { headers: { Range: 'bytes=0-3' } });
   expect(closed.status).toBe(206);
@@ -218,7 +233,7 @@ test('Range 支持闭区间、开放区间与后缀区间', async () => {
 
 test('非法或越界 Range 返回 416', async () => {
   const bucket = seededBucket();
-  const filePath = `/update/allusers/${encodeURIComponent('创新队考试系统-全机安装-2.1.0.exe')}`;
+  const filePath = `/update/${encodeURIComponent(INSTALLER_NAME)}`;
 
   const cases = ['bytes=20-', 'bytes=5-2', 'bytes=abc', 'bytes='];
   for (const range of cases) {
@@ -231,15 +246,15 @@ test('非法或越界 Range 返回 416', async () => {
 test('拒绝路径穿越类文件名', async () => {
   const bucket = seededBucket();
 
-  const slash = await dispatch(bucket, '/update/allusers/..%2Fsecret');
+  const slash = await dispatch(bucket, '/update/..%2Fsecret');
   expect(slash.status).toBe(400);
   expect(await slash.json()).toEqual({ error: '非法文件名' });
 
-  const backslash = await dispatch(bucket, '/update/allusers/..%5Csecret');
+  const backslash = await dispatch(bucket, '/update/..%5Csecret');
   expect(backslash.status).toBe(400);
   expect(await backslash.json()).toEqual({ error: '非法文件名' });
 
-  const missing = await dispatch(bucket, '/update/allusers/missing.exe');
+  const missing = await dispatch(bucket, '/update/missing.exe');
   expect(missing.status).toBe(404);
   expect(await missing.json()).toEqual({ error: '文件不存在', fileName: 'missing.exe' });
 });
