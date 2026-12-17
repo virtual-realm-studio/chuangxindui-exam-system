@@ -27,12 +27,35 @@
     themeBusy: false,
     closeBehavior: 'tray',
     closeBusy: false,
+    uiScale: 100,
+    scaleBusy: false,
+    updateCheckMode: 'auto',
+    updateCheckBusy: false,
+    notifications: { hideToTray: true, examExit: true, updateDoneSound: false },
+    notificationBusy: {},
+    trayAction: 'openApp',
+    trayBusy: false,
+    launchOnBoot: false,
+    launchOnBootBusy: false,
+    startMinimized: false,
+    startMinimizedBusy: false,
+    rememberWindow: true,
+    rememberWindowBusy: false,
+    examSort: 'custom',
+    examSortBusy: false,
+    examView: 'grid',
+    examViewBusy: false,
+    lastView: 'home',
+    bootstrapped: false,
+    pendingView: null,
+    draggingId: null,
     importing: false,
     exportingId: null,
     lastFocused: null
   };
 
   var dom = {};
+  var systemDarkQuery = null;
 
   /* =========================================================
      启动
@@ -42,6 +65,20 @@
     cacheDom();
     if (!dom.examGrid || !dom.toastStack) {
       return;
+    }
+
+    systemDarkQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+    if (systemDarkQuery) {
+      var onSystemThemeChange = function () {
+        if (state.theme === 'system') {
+          applyTheme('system');
+        }
+      };
+      if (typeof systemDarkQuery.addEventListener === 'function') {
+        systemDarkQuery.addEventListener('change', onSystemThemeChange);
+      } else if (typeof systemDarkQuery.addListener === 'function') {
+        systemDarkQuery.addListener(onSystemThemeChange);
+      }
     }
 
     bindEvents();
@@ -57,6 +94,7 @@
 
     subscribeNavigate();
     subscribeImportResult();
+    subscribeUpdateAvailable();
     refreshState();
   }
 
@@ -70,6 +108,7 @@
       'fatalText',
       'examGrid',
       'examCount',
+      'examSortHint',
       'emptyState',
       'emptyTitle',
       'emptyDesc',
@@ -79,9 +118,35 @@
       'segmented',
       'themeLight',
       'themeDark',
+      'themeSystem',
+      'scaleSegmented',
+      'scale100',
+      'scale110',
+      'scale125',
+      'toggleRememberWindow',
+      'toggleStartMinimized',
+      'toggleLaunchOnBoot',
       'closeSegmented',
       'closeTray',
       'closeQuit',
+      'sortSegmented',
+      'sortCustom',
+      'sortRecent',
+      'sortName',
+      'viewSegmented',
+      'viewGrid',
+      'viewList',
+      'traySegmented',
+      'trayOpenApp',
+      'trayOpenSettings',
+      'trayNone',
+      'toggleNotifyHide',
+      'toggleNotifyExamExit',
+      'toggleSoundUpdateDone',
+      'updateCheckSegmented',
+      'updateCheckAuto',
+      'updateCheckNotify',
+      'updateCheckManual',
       'updateVersion',
       'updateResult',
       'btnCheckUpdate',
@@ -133,9 +198,14 @@
 
     try {
       var unsubscribe = api.onNavigate(function (view) {
-        if (view === 'settings') {
+        var target = view === 'settings' ? 'settings' : 'home';
+        if (!state.bootstrapped) {
+          state.pendingView = target;
+          return;
+        }
+        if (target === 'settings') {
           openSettings();
-        } else if (view === 'home') {
+        } else {
           openHome();
         }
       });
@@ -145,6 +215,28 @@
       }
     } catch (err) {
       /* 导航订阅失败不影响主界面使用 */
+    }
+  }
+
+  function subscribeUpdateAvailable() {
+    if (!api || typeof api.onUpdateAvailable !== 'function') {
+      return;
+    }
+
+    try {
+      var unsubscribe = api.onUpdateAvailable(function (payload) {
+        var version = payload && typeof payload.version === 'string' ? payload.version.trim() : '';
+        if (!version || !dom.updateVersion) {
+          return;
+        }
+        dom.updateVersion.textContent = '发现新版本 ' + formatVersion(version) + '，点击「检测更新」查看';
+      });
+
+      if (typeof unsubscribe === 'function') {
+        window.addEventListener('beforeunload', unsubscribe, { once: true });
+      }
+    } catch (err) {
+      /* 更新提示订阅失败不影响主界面使用 */
     }
   }
 
@@ -200,25 +292,24 @@
 
   function normalizeExams(list) {
     var source = Array.isArray(list) ? list : [];
-    var result = [];
+    var builtin = [];
+    var custom = [];
     var seen = Object.create(null);
 
     for (var i = 0; i < source.length; i += 1) {
       var exam = normalizeExam(source[i]);
       if (exam && !seen[exam.id]) {
         seen[exam.id] = true;
-        result.push(exam);
+        if (exam.builtin) {
+          builtin.push(exam);
+        } else {
+          custom.push(exam);
+        }
       }
     }
 
-    result.sort(function (a, b) {
-      if (a.builtin !== b.builtin) {
-        return a.builtin ? -1 : 1;
-      }
-      return b.createdAt - a.createdAt;
-    });
-
-    return result;
+    // 后端已按设置排好序，这里只保证内置考试固定在最前
+    return builtin.concat(custom);
   }
 
   function refreshState() {
@@ -246,16 +337,35 @@
       return;
     }
 
-    if (snapshot.theme === 'light' || snapshot.theme === 'dark') {
-      applyTheme(snapshot.theme);
-    }
-
-    if (snapshot.closeBehavior === 'tray' || snapshot.closeBehavior === 'quit') {
-      applyCloseBehavior(snapshot.closeBehavior);
-    }
+    applyTheme(snapshot.theme);
+    applyCloseBehavior(snapshot.closeBehavior);
+    applyUiScale(snapshot.uiScale);
+    applyUpdateCheckMode(snapshot.updateCheckMode);
+    applyTrayAction(snapshot.trayAction);
+    applyExamView(snapshot.examView);
+    applyRememberWindow(snapshot.rememberWindow);
+    applyLaunchOnBoot(snapshot.launchOnBoot);
+    applyStartMinimized(snapshot.startMinimized);
+    applyNotifications(snapshot.notifications);
+    state.lastView = snapshot.lastView === 'settings' ? 'settings' : 'home';
 
     state.exams = normalizeExams(snapshot.exams);
+    applyExamSort(snapshot.examSort);
     renderExams();
+
+    if (!state.bootstrapped) {
+      state.bootstrapped = true;
+      var initial = state.pendingView;
+      state.pendingView = null;
+      if (!initial && snapshot.rememberWindow !== false && snapshot.lastView === 'settings') {
+        initial = 'settings';
+      }
+      if (initial === 'settings') {
+        switchView('settings');
+      } else if (initial === 'home' && state.view !== 'home') {
+        switchView('home');
+      }
+    }
   }
 
   /* =========================================================
@@ -284,6 +394,14 @@
       dom.examCount.textContent = '共 ' + total + ' 个考试';
     }
 
+    if (dom.examSortHint) {
+      dom.examSortHint.hidden = !(state.examSort === 'custom' && custom > 1);
+    }
+
+    if (dom.examGrid) {
+      dom.examGrid.classList.toggle('is-list', state.examView === 'list');
+    }
+
     if (dom.emptyState) {
       dom.emptyState.hidden = custom > 0;
     }
@@ -303,6 +421,11 @@
     var card = document.createElement('article');
     card.className = exam.builtin ? 'exam-card is-builtin' : 'exam-card';
     card.dataset.id = exam.id;
+
+    if (!exam.builtin && state.examSort === 'custom') {
+      card.draggable = true;
+      card.classList.add('is-draggable');
+    }
 
     var main = document.createElement('div');
     main.className = 'card-main';
@@ -564,14 +687,25 @@
      主题
      ========================================================= */
 
+  function resolveThemeAppearance(theme) {
+    if (theme === 'dark') {
+      return 'dark';
+    }
+    if (theme === 'light') {
+      return 'light';
+    }
+    return systemDarkQuery && systemDarkQuery.matches ? 'dark' : 'light';
+  }
+
   function applyTheme(theme) {
-    state.theme = theme === 'dark' ? 'dark' : 'light';
+    state.theme = theme === 'dark' ? 'dark' : theme === 'system' ? 'system' : 'light';
 
+    var resolved = resolveThemeAppearance(state.theme);
     var root = document.documentElement;
-    root.setAttribute('data-theme', state.theme);
-    root.style.colorScheme = state.theme;
+    root.setAttribute('data-theme', resolved);
+    root.style.colorScheme = resolved;
 
-    [dom.themeLight, dom.themeDark].forEach(function (btn) {
+    [dom.themeLight, dom.themeDark, dom.themeSystem].forEach(function (btn) {
       if (!btn) {
         return;
       }
@@ -581,8 +715,18 @@
     });
   }
 
+  function themeAnnouncement(theme) {
+    if (theme === 'dark') {
+      return '已切换为深色外观';
+    }
+    if (theme === 'system') {
+      return '已切换为跟随系统外观';
+    }
+    return '已切换为浅色外观';
+  }
+
   function changeTheme(next) {
-    var target = next === 'dark' ? 'dark' : 'light';
+    var target = next === 'dark' ? 'dark' : next === 'system' ? 'system' : 'light';
 
     if (state.themeBusy || target === state.theme) {
       return;
@@ -605,10 +749,10 @@
         if (res && res.ok === false) {
           throw new Error('set-theme-failed');
         }
-        if (res && (res.theme === 'light' || res.theme === 'dark') && res.theme !== target) {
+        if (res && (res.theme === 'light' || res.theme === 'dark' || res.theme === 'system') && res.theme !== target) {
           applyTheme(res.theme);
         }
-        announce(target === 'dark' ? '已切换为深色外观' : '已切换为浅色外观');
+        announce(themeAnnouncement(target));
       })
       .catch(function () {
         applyTheme(previous);
@@ -675,6 +819,416 @@
   }
 
   /* =========================================================
+     个性化设置项
+     ========================================================= */
+
+  var NOTIFICATION_CONTROLS = {
+    hideToTray: 'toggleNotifyHide',
+    examExit: 'toggleNotifyExamExit',
+    updateDoneSound: 'toggleSoundUpdateDone'
+  };
+
+  function setSegmentedActive(buttons, dataKey, value) {
+    buttons.forEach(function (btn) {
+      if (!btn) {
+        return;
+      }
+      var active = String(btn.dataset[dataKey]) === String(value);
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  }
+
+  function applyUiScale(scale) {
+    state.uiScale = scale === 110 || scale === 125 ? scale : 100;
+    setSegmentedActive([dom.scale100, dom.scale110, dom.scale125], 'scaleValue', state.uiScale);
+  }
+
+  function applyUpdateCheckMode(mode) {
+    state.updateCheckMode = mode === 'notify' || mode === 'manual' ? mode : 'auto';
+    setSegmentedActive(
+      [dom.updateCheckAuto, dom.updateCheckNotify, dom.updateCheckManual],
+      'updateCheckValue',
+      state.updateCheckMode
+    );
+  }
+
+  function applyTrayAction(action) {
+    state.trayAction = action === 'openSettings' || action === 'none' ? action : 'openApp';
+    setSegmentedActive(
+      [dom.trayOpenApp, dom.trayOpenSettings, dom.trayNone],
+      'trayValue',
+      state.trayAction
+    );
+  }
+
+  function applyExamSort(sort) {
+    state.examSort = sort === 'recent' || sort === 'name' ? sort : 'custom';
+    setSegmentedActive(
+      [dom.sortCustom, dom.sortRecent, dom.sortName],
+      'sortValue',
+      state.examSort
+    );
+  }
+
+  function applyExamView(view) {
+    state.examView = view === 'list' ? 'list' : 'grid';
+    setSegmentedActive([dom.viewGrid, dom.viewList], 'viewValue', state.examView);
+    if (dom.examGrid) {
+      dom.examGrid.classList.toggle('is-list', state.examView === 'list');
+    }
+  }
+
+  function applyRememberWindow(value) {
+    state.rememberWindow = value !== false;
+    if (dom.toggleRememberWindow) {
+      dom.toggleRememberWindow.checked = state.rememberWindow;
+    }
+  }
+
+  function applyLaunchOnBoot(value) {
+    state.launchOnBoot = value === true;
+    if (dom.toggleLaunchOnBoot) {
+      dom.toggleLaunchOnBoot.checked = state.launchOnBoot;
+    }
+  }
+
+  function applyStartMinimized(value) {
+    state.startMinimized = value === true;
+    if (dom.toggleStartMinimized) {
+      dom.toggleStartMinimized.checked = state.startMinimized;
+    }
+  }
+
+  function applyNotificationToggle(key, value) {
+    var domKey = NOTIFICATION_CONTROLS[key];
+    var input = domKey ? dom[domKey] : null;
+    if (input) {
+      input.checked = value === true;
+    }
+  }
+
+  function applyNotifications(notifications) {
+    var source = notifications && typeof notifications === 'object' ? notifications : {};
+    state.notifications = {
+      hideToTray: source.hideToTray !== false,
+      examExit: source.examExit !== false,
+      updateDoneSound: source.updateDoneSound === true
+    };
+    Object.keys(NOTIFICATION_CONTROLS).forEach(function (key) {
+      applyNotificationToggle(key, state.notifications[key]);
+    });
+  }
+
+  // 统一保存逻辑：先乐观更新界面，失败时回退并提示
+  function persistPreference(config, nextRaw) {
+    var next = config.normalize(nextRaw);
+    if (state[config.busyKey] || next === state[config.key]) {
+      return;
+    }
+
+    var previous = state[config.key];
+    state[config.busyKey] = true;
+    state[config.key] = next;
+    config.apply(next);
+
+    var finish = function () {
+      state[config.busyKey] = false;
+    };
+
+    if (!api || typeof api[config.api] !== 'function') {
+      finish();
+      return;
+    }
+
+    Promise.resolve()
+      .then(function () {
+        return api[config.api](next);
+      })
+      .then(function (res) {
+        if (res && res.ok === false) {
+          throw new Error('save-failed');
+        }
+        if (res && config.resultKey && res[config.resultKey] !== undefined) {
+          var effective = config.normalize(res[config.resultKey]);
+          if (effective !== state[config.key]) {
+            state[config.key] = effective;
+            config.apply(effective);
+          }
+        }
+        if (config.announce) {
+          announce(typeof config.announce === 'function' ? config.announce(next) : config.announce);
+        }
+        if (config.after) {
+          config.after();
+        }
+      })
+      .catch(function () {
+        state[config.key] = previous;
+        config.apply(previous);
+        toast(config.error, 'error');
+        if (config.after) {
+          config.after();
+        }
+      })
+      .then(finish);
+  }
+
+  function changeUiScale(raw) {
+    persistPreference(
+      {
+        key: 'uiScale',
+        busyKey: 'scaleBusy',
+        api: 'setUiScale',
+        resultKey: 'uiScale',
+        normalize: function (value) {
+          var num = Number(value);
+          return num === 110 || num === 125 ? num : 100;
+        },
+        apply: applyUiScale,
+        announce: function (value) {
+          return '界面缩放已调整为 ' + value + '%';
+        },
+        error: '界面缩放设置失败，已恢复原设置'
+      },
+      raw
+    );
+  }
+
+  function changeUpdateCheckMode(mode) {
+    persistPreference(
+      {
+        key: 'updateCheckMode',
+        busyKey: 'updateCheckBusy',
+        api: 'setUpdateCheckMode',
+        resultKey: 'updateCheckMode',
+        normalize: function (value) {
+          return value === 'notify' || value === 'manual' ? value : 'auto';
+        },
+        apply: applyUpdateCheckMode,
+        announce: function (value) {
+          if (value === 'notify') {
+            return '启动时自动检测更新，仅发送通知';
+          }
+          if (value === 'manual') {
+            return '已关闭启动自动检测，仅手动检测';
+          }
+          return '启动时自动检测更新并弹窗提示';
+        },
+        error: '更新检测方式设置失败，已恢复原设置'
+      },
+      mode
+    );
+  }
+
+  function changeTrayAction(action) {
+    persistPreference(
+      {
+        key: 'trayAction',
+        busyKey: 'trayBusy',
+        api: 'setTrayAction',
+        resultKey: 'trayAction',
+        normalize: function (value) {
+          return value === 'openSettings' || value === 'none' ? value : 'openApp';
+        },
+        apply: applyTrayAction,
+        announce: function (value) {
+          if (value === 'openSettings') {
+            return '托盘点击将打开设置';
+          }
+          if (value === 'none') {
+            return '托盘点击不执行动作';
+          }
+          return '托盘点击将打开主界面';
+        },
+        error: '托盘交互设置失败，已恢复原设置'
+      },
+      action
+    );
+  }
+
+  function changeExamSort(sort) {
+    persistPreference(
+      {
+        key: 'examSort',
+        busyKey: 'examSortBusy',
+        api: 'setExamSort',
+        resultKey: 'examSort',
+        normalize: function (value) {
+          return value === 'recent' || value === 'name' ? value : 'custom';
+        },
+        apply: applyExamSort,
+        announce: function (value) {
+          if (value === 'recent') {
+            return '考试列表已按最近使用排序';
+          }
+          if (value === 'name') {
+            return '考试列表已按名称排序';
+          }
+          return '考试列表已切换为自定义顺序';
+        },
+        error: '排序方式设置失败，已恢复原设置',
+        after: function () {
+          refreshState();
+        }
+      },
+      sort
+    );
+  }
+
+  function changeExamView(view) {
+    persistPreference(
+      {
+        key: 'examView',
+        busyKey: 'examViewBusy',
+        api: 'setExamView',
+        resultKey: 'examView',
+        normalize: function (value) {
+          return value === 'list' ? 'list' : 'grid';
+        },
+        apply: applyExamView,
+        announce: function (value) {
+          return value === 'list' ? '考试列表已切换为列表视图' : '考试列表已切换为网格视图';
+        },
+        error: '列表视图设置失败，已恢复原设置'
+      },
+      view
+    );
+  }
+
+  function changeRememberWindow(value) {
+    persistPreference(
+      {
+        key: 'rememberWindow',
+        busyKey: 'rememberWindowBusy',
+        api: 'setRememberWindow',
+        resultKey: 'rememberWindow',
+        normalize: function (raw) {
+          return raw === true;
+        },
+        apply: applyRememberWindow,
+        announce: function (next) {
+          return next ? '已开启窗口位置与上次页面记忆' : '已关闭窗口位置与上次页面记忆';
+        },
+        error: '窗口记忆设置失败，已恢复原设置'
+      },
+      value
+    );
+  }
+
+  function changeLaunchOnBoot(value) {
+    persistPreference(
+      {
+        key: 'launchOnBoot',
+        busyKey: 'launchOnBootBusy',
+        api: 'setLaunchOnBoot',
+        resultKey: 'launchOnBoot',
+        normalize: function (raw) {
+          return raw === true;
+        },
+        apply: applyLaunchOnBoot,
+        announce: function (next) {
+          return next ? '已开启开机自启动' : '已关闭开机自启动';
+        },
+        error: '开机自启动设置失败，已恢复原设置'
+      },
+      value
+    );
+  }
+
+  function changeStartMinimized(value) {
+    persistPreference(
+      {
+        key: 'startMinimized',
+        busyKey: 'startMinimizedBusy',
+        api: 'setStartMinimized',
+        resultKey: 'startMinimized',
+        normalize: function (raw) {
+          return raw === true;
+        },
+        apply: applyStartMinimized,
+        announce: function (next) {
+          return next ? '启动后将最小化到托盘' : '启动后将显示主界面';
+        },
+        error: '启动方式设置失败，已恢复原设置'
+      },
+      value
+    );
+  }
+
+  function changeNotification(key, value) {
+    if (!NOTIFICATION_CONTROLS[key]) {
+      return;
+    }
+    if (state.notificationBusy[key]) {
+      return;
+    }
+
+    var next = value === true;
+    var previous = state.notifications[key] === true;
+    if (next === previous) {
+      return;
+    }
+
+    state.notificationBusy[key] = true;
+    state.notifications[key] = next;
+    applyNotificationToggle(key, next);
+
+    var finish = function () {
+      state.notificationBusy[key] = false;
+    };
+
+    if (!api || typeof api.setNotification !== 'function') {
+      finish();
+      return;
+    }
+
+    Promise.resolve()
+      .then(function () {
+        return api.setNotification(key, next);
+      })
+      .then(function (res) {
+        if (res && res.ok === false) {
+          throw new Error('save-failed');
+        }
+        var effective = res && res.notifications && typeof res.notifications[key] === 'boolean'
+          ? res.notifications[key]
+          : next;
+        state.notifications[key] = effective;
+        applyNotificationToggle(key, effective);
+        announce('通知设置已更新');
+      })
+      .catch(function () {
+        state.notifications[key] = previous;
+        applyNotificationToggle(key, previous);
+        toast('通知设置失败，已恢复原设置', 'error');
+      })
+      .then(finish);
+  }
+
+  function bindSegmented(container, selector, handler) {
+    if (!container) {
+      return;
+    }
+    container.addEventListener('click', function (event) {
+      var btn = closestElement(event.target, selector);
+      if (!btn) {
+        return;
+      }
+      handler(btn);
+    });
+  }
+
+  function bindSwitch(input, handler) {
+    if (!input) {
+      return;
+    }
+    input.addEventListener('change', function () {
+      handler(input.checked === true);
+    });
+  }
+
+  /* =========================================================
      视图切换
      ========================================================= */
 
@@ -710,13 +1264,35 @@
     }
   }
 
+  function persistLastView(view) {
+    if (state.lastView === view) {
+      return;
+    }
+    state.lastView = view;
+    if (!state.rememberWindow) {
+      return;
+    }
+    if (!api || typeof api.setLastView !== 'function') {
+      return;
+    }
+    Promise.resolve()
+      .then(function () {
+        return api.setLastView(view);
+      })
+      .catch(function () {
+        /* 页面记忆保存失败不影响当前界面 */
+      });
+  }
+
   function openSettings(focusTarget) {
     switchView('settings', focusTarget);
+    persistLastView('settings');
     announce('已切换到设置');
   }
 
   function openHome(focusTarget) {
     switchView('home', focusTarget);
+    persistLastView('home');
     announce('已返回主界面');
   }
 
@@ -755,6 +1331,11 @@
 
     if (dom.examGrid) {
       dom.examGrid.addEventListener('click', handleGridClick);
+      dom.examGrid.addEventListener('dragstart', handleDragStart);
+      dom.examGrid.addEventListener('dragover', handleDragOver);
+      dom.examGrid.addEventListener('dragleave', handleDragLeave);
+      dom.examGrid.addEventListener('drop', handleDrop);
+      dom.examGrid.addEventListener('dragend', handleDragEnd);
     }
 
     if (dom.segmented) {
@@ -776,6 +1357,35 @@
         changeCloseBehavior(btn.dataset.closeValue);
       });
     }
+
+    bindSegmented(dom.scaleSegmented, '[data-scale-value]', function (btn) {
+      changeUiScale(btn.dataset.scaleValue);
+    });
+    bindSegmented(dom.sortSegmented, '[data-sort-value]', function (btn) {
+      changeExamSort(btn.dataset.sortValue);
+    });
+    bindSegmented(dom.viewSegmented, '[data-view-value]', function (btn) {
+      changeExamView(btn.dataset.viewValue);
+    });
+    bindSegmented(dom.traySegmented, '[data-tray-value]', function (btn) {
+      changeTrayAction(btn.dataset.trayValue);
+    });
+    bindSegmented(dom.updateCheckSegmented, '[data-update-check-value]', function (btn) {
+      changeUpdateCheckMode(btn.dataset.updateCheckValue);
+    });
+
+    bindSwitch(dom.toggleRememberWindow, changeRememberWindow);
+    bindSwitch(dom.toggleStartMinimized, changeStartMinimized);
+    bindSwitch(dom.toggleLaunchOnBoot, changeLaunchOnBoot);
+    bindSwitch(dom.toggleNotifyHide, function (checked) {
+      changeNotification('hideToTray', checked);
+    });
+    bindSwitch(dom.toggleNotifyExamExit, function (checked) {
+      changeNotification('examExit', checked);
+    });
+    bindSwitch(dom.toggleSoundUpdateDone, function (checked) {
+      changeNotification('updateDoneSound', checked);
+    });
 
     if (dom.btnCheckUpdate) {
       dom.btnCheckUpdate.addEventListener('click', handleCheckUpdate);
@@ -852,6 +1462,144 @@
     } else if (action === 'export') {
       handleExport(id);
     }
+  }
+
+  function clearDropTargets() {
+    if (!dom.examGrid) {
+      return;
+    }
+    var nodes = dom.examGrid.querySelectorAll('.is-drop-target');
+    Array.prototype.forEach.call(nodes, function (node) {
+      node.classList.remove('is-drop-target');
+    });
+  }
+
+  function handleDragStart(event) {
+    if (state.examSort !== 'custom') {
+      return;
+    }
+    var card = event.target && event.target.closest ? event.target.closest('.exam-card') : null;
+    if (!card || !card.classList.contains('is-draggable')) {
+      event.preventDefault();
+      return;
+    }
+    state.draggingId = card.dataset.id;
+    card.classList.add('is-dragging');
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = 'move';
+      try {
+        event.dataTransfer.setData('text/plain', state.draggingId);
+      } catch (err) {
+        /* 某些环境不允许写入 dataTransfer，忽略 */
+      }
+    }
+  }
+
+  function handleDragOver(event) {
+    if (!state.draggingId || state.examSort !== 'custom') {
+      return;
+    }
+    var card = closestElement(event.target, '.exam-card');
+    if (!card || card.classList.contains('is-builtin') || card.dataset.id === state.draggingId) {
+      return;
+    }
+    event.preventDefault();
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = 'move';
+    }
+    clearDropTargets();
+    card.classList.add('is-drop-target');
+  }
+
+  function handleDragLeave(event) {
+    var card = closestElement(event.target, '.exam-card');
+    if (card) {
+      card.classList.remove('is-drop-target');
+    }
+  }
+
+  function handleDragEnd() {
+    state.draggingId = null;
+    clearDropTargets();
+    if (!dom.examGrid) {
+      return;
+    }
+    var nodes = dom.examGrid.querySelectorAll('.is-dragging');
+    Array.prototype.forEach.call(nodes, function (node) {
+      node.classList.remove('is-dragging');
+    });
+  }
+
+  function saveExamOrder(ids) {
+    if (!api || typeof api.setExamOrder !== 'function') {
+      return;
+    }
+    Promise.resolve()
+      .then(function () {
+        return api.setExamOrder(ids);
+      })
+      .then(function (res) {
+        if (res && res.ok === false) {
+          throw new Error('save-failed');
+        }
+        announce('已调整考试顺序');
+      })
+      .catch(function () {
+        toast('调整考试顺序失败，已恢复原顺序', 'error');
+        refreshState();
+      });
+  }
+
+  function handleDrop(event) {
+    if (!state.draggingId || state.examSort !== 'custom') {
+      return;
+    }
+    var card = closestElement(event.target, '.exam-card');
+    if (!card || card.classList.contains('is-builtin')) {
+      return;
+    }
+    event.preventDefault();
+
+    var draggedId = state.draggingId;
+    var targetId = card.dataset.id;
+    state.draggingId = null;
+    clearDropTargets();
+    if (!draggedId || draggedId === targetId) {
+      return;
+    }
+
+    var custom = state.exams.filter(function (exam) {
+      return !exam.builtin;
+    });
+    var ids = custom
+      .map(function (exam) {
+        return exam.id;
+      })
+      .filter(function (id) {
+        return id !== draggedId;
+      });
+    var index = ids.indexOf(targetId);
+    if (index === -1) {
+      return;
+    }
+    ids.splice(index, 0, draggedId);
+
+    var byId = {};
+    custom.forEach(function (exam) {
+      byId[exam.id] = exam;
+    });
+    var builtin = state.exams.filter(function (exam) {
+      return exam.builtin;
+    });
+    var reordered = ids
+      .map(function (id) {
+        return byId[id];
+      })
+      .filter(Boolean);
+
+    state.exams = builtin.concat(reordered);
+    renderExams();
+    saveExamOrder(ids);
   }
 
   function closestElement(node, selector) {

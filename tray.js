@@ -69,7 +69,8 @@ function createTray(handlers) {
   tray = new Tray(ICON_PATH);
   tray.setToolTip(`${APP_NAME} v${app.getVersion()}`);
 
-  tray.on('double-click', () => {
+  // 托盘点击：考试中固定返回考试；否则按设置执行打开主界面 / 打开设置 / 无动作
+  function handleActivate() {
     if (destroyed) {
       return;
     }
@@ -77,8 +78,28 @@ function createTray(handlers) {
       invoke('focusExam');
       return;
     }
+
+    let action = 'openApp';
+    try {
+      if (typeof callbacks.getClickAction === 'function') {
+        action = String(callbacks.getClickAction() || 'openApp');
+      }
+    } catch (err) {
+      console.warn('[tray] 读取点击动作失败：', err && err.message ? err.message : err);
+    }
+
+    if (action === 'none') {
+      return;
+    }
+    if (action === 'openSettings') {
+      invoke('openSettings');
+      return;
+    }
     invoke('openApp');
-  });
+  }
+
+  tray.on('click', handleActivate);
+  tray.on('double-click', handleActivate);
 
   buildMenu();
 
@@ -151,7 +172,7 @@ function createTray(handlers) {
     }
   }
 
-  return { setExamMode, notify, destroy };
+  return { setExamMode, notify, destroy, activate: handleActivate };
 }
 
 module.exports = { createTray };

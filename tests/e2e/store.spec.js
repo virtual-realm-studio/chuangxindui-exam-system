@@ -31,6 +31,17 @@ test('默认状态为浅色、关闭到托盘、仅内置考试', () => {
   const state = store.getState();
   expect(state.theme).toBe('light');
   expect(state.closeBehavior).toBe('tray');
+  expect(state.uiScale).toBe(100);
+  expect(state.updateCheckMode).toBe('auto');
+  expect(state.notifications).toEqual({ hideToTray: true, examExit: true, updateDoneSound: false });
+  expect(state.trayAction).toBe('openApp');
+  expect(state.launchOnBoot).toBe(false);
+  expect(state.startMinimized).toBe(false);
+  expect(state.rememberWindow).toBe(true);
+  expect(state.examSort).toBe('custom');
+  expect(state.examView).toBe('grid');
+  expect(state.lastView).toBe('home');
+  expect(state.windowBounds).toBeNull();
   expect(state.exams).toHaveLength(1);
   expect(state.exams[0]).toMatchObject({ id: store.BUILTIN_EXAM.id, builtin: true });
 });
@@ -131,8 +142,151 @@ test('主题切换与非法值处理', () => {
   expect(store.getTheme()).toBe('light');
   expect(store.setTheme('dark')).toEqual({ ok: true, theme: 'dark' });
   expect(store.getTheme()).toBe('dark');
+  expect(store.setTheme('system')).toEqual({ ok: true, theme: 'system' });
+  expect(store.getTheme()).toBe('system');
   expect(store.setTheme('blue')).toEqual({ ok: false, error: '无效的主题' });
-  expect(store.getTheme()).toBe('dark');
+  expect(store.getTheme()).toBe('system');
+});
+
+test('个性化设置读写与非法值处理', () => {
+  expect(store.setUiScale(110)).toEqual({ ok: true, uiScale: 110 });
+  expect(store.getUiScale()).toBe(110);
+  expect(store.setUiScale(105)).toEqual({ ok: false, error: '无效的界面缩放' });
+  expect(store.getUiScale()).toBe(110);
+
+  expect(store.setUpdateCheckMode('notify')).toEqual({ ok: true, updateCheckMode: 'notify' });
+  expect(store.getUpdateCheckMode()).toBe('notify');
+  expect(store.setUpdateCheckMode('never')).toEqual({ ok: false, error: '无效的更新检测方式' });
+
+  expect(store.setNotification('hideToTray', false)).toEqual({
+    ok: true,
+    notifications: { hideToTray: false, examExit: true, updateDoneSound: false }
+  });
+  expect(store.setNotification('updateDoneSound', true)).toEqual({
+    ok: true,
+    notifications: { hideToTray: false, examExit: true, updateDoneSound: true }
+  });
+  expect(store.setNotification('unknown', true)).toEqual({ ok: false, error: '无效的通知设置' });
+  expect(store.setNotification('examExit', 'no')).toEqual({ ok: false, error: '无效的通知设置' });
+  expect(store.getNotifications()).toEqual({ hideToTray: false, examExit: true, updateDoneSound: true });
+
+  expect(store.setTrayAction('openSettings')).toEqual({ ok: true, trayAction: 'openSettings' });
+  expect(store.getTrayAction()).toBe('openSettings');
+  expect(store.setTrayAction('explode')).toEqual({ ok: false, error: '无效的托盘动作' });
+
+  expect(store.setLaunchOnBoot(true)).toEqual({ ok: true, launchOnBoot: true });
+  expect(store.setLaunchOnBoot('yes')).toEqual({ ok: false, error: '无效的开机自启动设置' });
+  expect(store.getLaunchOnBoot()).toBe(true);
+
+  expect(store.setStartMinimized(true)).toEqual({ ok: true, startMinimized: true });
+  expect(store.setStartMinimized(1)).toEqual({ ok: false, error: '无效的启动方式' });
+
+  expect(store.setRememberWindow(false)).toEqual({ ok: true, rememberWindow: false });
+  expect(store.setRememberWindow(null)).toEqual({ ok: false, error: '无效的窗口记忆设置' });
+
+  expect(store.setExamSort('name')).toEqual({ ok: true, examSort: 'name' });
+  expect(store.setExamSort('random')).toEqual({ ok: false, error: '无效的排序方式' });
+  expect(store.setExamView('list')).toEqual({ ok: true, examView: 'list' });
+  expect(store.setExamView('table')).toEqual({ ok: false, error: '无效的列表视图' });
+
+  expect(store.setLastView('settings')).toEqual({ ok: true, lastView: 'settings' });
+  expect(store.setLastView('about')).toEqual({ ok: false, error: '无效的页面' });
+  expect(store.getLastView()).toBe('settings');
+
+  const bounds = { width: 1000, height: 640, x: 120, y: 80, maximized: true };
+  expect(store.setWindowBounds(bounds)).toEqual({ ok: true, windowBounds: bounds });
+  expect(store.getWindowBounds()).toEqual(bounds);
+  expect(store.setWindowBounds({ width: -1, height: 640, x: 0, y: 0 })).toEqual({
+    ok: false,
+    error: '无效的窗口位置'
+  });
+  expect(store.setWindowBounds(null)).toEqual({ ok: false, error: '无效的窗口位置' });
+
+  const state = store.getState();
+  expect(state).toMatchObject({
+    uiScale: 110,
+    updateCheckMode: 'notify',
+    notifications: { hideToTray: false, examExit: true, updateDoneSound: true },
+    trayAction: 'openSettings',
+    launchOnBoot: true,
+    startMinimized: true,
+    rememberWindow: false,
+    examSort: 'name',
+    examView: 'list',
+    lastView: 'settings',
+    windowBounds: bounds
+  });
+});
+
+test('自定义顺序、按名称与最近使用排序', () => {
+  fs.writeFileSync(
+    dataFile(),
+    JSON.stringify({
+      version: 1,
+      examSort: 'custom',
+      examOrder: ['b', 'a', 'c'],
+      exams: [
+        { id: 'a', name: 'Alpha', url: 'https://a.example.com/', icon: '', createdAt: 100, lastUsedAt: 0 },
+        { id: 'b', name: 'Beta', url: 'https://b.example.com/', icon: '', createdAt: 200, lastUsedAt: 0 },
+        { id: 'c', name: 'Gamma', url: 'https://c.example.com/', icon: '', createdAt: 300, lastUsedAt: 0 }
+      ]
+    }),
+    'utf8'
+  );
+
+  expect(store.listExams().map((exam) => exam.id)).toEqual([
+    store.BUILTIN_EXAM.id,
+    'b',
+    'a',
+    'c'
+  ]);
+
+  store.setExamSort('name');
+  expect(store.listExams().map((exam) => exam.id)).toEqual([
+    store.BUILTIN_EXAM.id,
+    'a',
+    'b',
+    'c'
+  ]);
+
+  store.setExamSort('recent');
+  expect(store.listExams().map((exam) => exam.id)).toEqual([
+    store.BUILTIN_EXAM.id,
+    'c',
+    'b',
+    'a'
+  ]);
+
+  expect(store.markExamUsed('a')).toEqual({ ok: true });
+  expect(store.listExams().map((exam) => exam.id)).toEqual([
+    store.BUILTIN_EXAM.id,
+    'a',
+    'c',
+    'b'
+  ]);
+  expect(store.markExamUsed('missing')).toEqual({ ok: false, error: '考试不存在' });
+});
+
+test('拖拽顺序过滤无效 id 并补全缺失考试', () => {
+  store.addExam({ name: '甲', url: 'https://a.example.com/' });
+  store.addExam({ name: '乙', url: 'https://b.example.com/' });
+  const custom = store.listExams().filter((exam) => !exam.builtin);
+  const first = custom[0].id;
+  const second = custom[1].id;
+
+  expect(store.setExamOrder([second, 'missing-id', second, first])).toEqual({
+    ok: true,
+    examOrder: [second, first]
+  });
+  expect(store.listExams().filter((exam) => !exam.builtin).map((exam) => exam.id)).toEqual([
+    second,
+    first
+  ]);
+
+  const state = store.getState();
+  expect(state.examOrder).toEqual([second, first]);
+
+  expect(store.setExamOrder('bad')).toEqual({ ok: false, error: '无效的考试顺序' });
 });
 
 test('关闭行为切换与非法值处理', () => {

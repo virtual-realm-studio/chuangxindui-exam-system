@@ -72,6 +72,9 @@ test('进入考试打开全屏置顶的考试窗口并隐藏主界面', async ()
 
   await expect(examPage.locator('#app')).toHaveText('考试页面已加载');
   expect(examPage.url().startsWith(server.url)).toBe(true);
+  // 进入考试会记录最近使用时间，供「最近使用」排序使用
+  const saved = JSON.parse(fs.readFileSync(path.join(dataDir, 'data.json'), 'utf8'));
+  expect(saved.exams[0].lastUsedAt).toBeGreaterThan(0);
 
   await expect
     .poll(async () => {

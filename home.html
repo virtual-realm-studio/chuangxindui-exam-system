@@ -48,6 +48,7 @@
           <div class="toolbar-left">
             <h2 class="section-title">我的考试</h2>
             <span class="count-badge" id="examCount" aria-live="polite" aria-atomic="true">共 0 个考试</span>
+            <span class="count-badge" id="examSortHint" hidden>可拖拽卡片调整顺序</span>
           </div>
           <div class="toolbar-actions">
             <button type="button" class="btn btn-secondary" id="btnImportExam">
@@ -103,7 +104,7 @@
           <section class="setting-card">
             <div class="setting-meta">
               <h3>外观</h3>
-              <p>选择主界面配色，切换后立即生效并保存。</p>
+              <p>选择主界面配色或跟随系统，切换后立即生效并保存。</p>
             </div>
             <div class="setting-control">
               <div class="segmented" id="segmented" role="group" aria-label="外观主题">
@@ -127,6 +128,60 @@
                   </svg>
                   <span>深色</span>
                 </button>
+                <button type="button" class="segment" id="themeSystem" data-theme-value="system" aria-pressed="false">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true">
+                    <rect x="2.8" y="4.2" width="18.4" height="12.6" rx="2.2"></rect>
+                    <path d="M8.6 20.4h6.8"></path>
+                    <path d="M12 16.8v3.6"></path>
+                  </svg>
+                  <span>跟随系统</span>
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <section class="setting-card">
+            <div class="setting-meta">
+              <h3>界面缩放</h3>
+              <p>调整主界面整体缩放，适合小屏幕或投影展示；只影响主界面，不影响考试页面。</p>
+            </div>
+            <div class="setting-control">
+              <div class="segmented" id="scaleSegmented" role="group" aria-label="界面缩放">
+                <button type="button" class="segment is-active" id="scale100" data-scale-value="100" aria-pressed="true">
+                  <span>100%</span>
+                </button>
+                <button type="button" class="segment" id="scale110" data-scale-value="110" aria-pressed="false">
+                  <span>110%</span>
+                </button>
+                <button type="button" class="segment" id="scale125" data-scale-value="125" aria-pressed="false">
+                  <span>125%</span>
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <section class="setting-card">
+            <div class="setting-meta">
+              <h3>窗口与启动</h3>
+              <p>记住上次主界面大小、位置与停留页面；设置启动方式与开机自启动。</p>
+            </div>
+            <div class="setting-control setting-control-stack">
+              <div class="switch-list">
+                <label class="switch-row">
+                  <input type="checkbox" id="toggleRememberWindow" />
+                  <span class="switch-track" aria-hidden="true"></span>
+                  <span>记住窗口位置与上次页面</span>
+                </label>
+                <label class="switch-row">
+                  <input type="checkbox" id="toggleStartMinimized" />
+                  <span class="switch-track" aria-hidden="true"></span>
+                  <span>启动后最小化到托盘</span>
+                </label>
+                <label class="switch-row">
+                  <input type="checkbox" id="toggleLaunchOnBoot" />
+                  <span class="switch-track" aria-hidden="true"></span>
+                  <span>开机自启动</span>
+                </label>
               </div>
             </div>
           </section>
@@ -160,11 +215,97 @@
 
           <section class="setting-card">
             <div class="setting-meta">
+              <h3>考试列表</h3>
+              <p>选择考试卡片排序与显示方式；「自定义顺序」下可拖拽卡片调整位置，内置考试固定置顶。</p>
+            </div>
+            <div class="setting-control setting-control-stack">
+              <div class="segmented" id="sortSegmented" role="group" aria-label="考试排序方式">
+                <button type="button" class="segment is-active" id="sortCustom" data-sort-value="custom" aria-pressed="true">
+                  <span>自定义顺序</span>
+                </button>
+                <button type="button" class="segment" id="sortRecent" data-sort-value="recent" aria-pressed="false">
+                  <span>最近使用</span>
+                </button>
+                <button type="button" class="segment" id="sortName" data-sort-value="name" aria-pressed="false">
+                  <span>按名称</span>
+                </button>
+              </div>
+              <div class="segmented" id="viewSegmented" role="group" aria-label="考试列表视图">
+                <button type="button" class="segment is-active" id="viewGrid" data-view-value="grid" aria-pressed="true">
+                  <span>网格</span>
+                </button>
+                <button type="button" class="segment" id="viewList" data-view-value="list" aria-pressed="false">
+                  <span>列表</span>
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <section class="setting-card">
+            <div class="setting-meta">
+              <h3>托盘交互</h3>
+              <p>选择单击或双击托盘图标时的动作；考试中始终返回考试窗口。</p>
+            </div>
+            <div class="setting-control">
+              <div class="segmented" id="traySegmented" role="group" aria-label="托盘点击行为">
+                <button type="button" class="segment is-active" id="trayOpenApp" data-tray-value="openApp" aria-pressed="true">
+                  <span>打开主界面</span>
+                </button>
+                <button type="button" class="segment" id="trayOpenSettings" data-tray-value="openSettings" aria-pressed="false">
+                  <span>打开设置</span>
+                </button>
+                <button type="button" class="segment" id="trayNone" data-tray-value="none" aria-pressed="false">
+                  <span>无动作</span>
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <section class="setting-card">
+            <div class="setting-meta">
+              <h3>通知与提示</h3>
+              <p>控制隐藏到托盘、退出考试时的系统提示，以及更新下载完成时的提示音。</p>
+            </div>
+            <div class="setting-control setting-control-stack">
+              <div class="switch-list">
+                <label class="switch-row">
+                  <input type="checkbox" id="toggleNotifyHide" />
+                  <span class="switch-track" aria-hidden="true"></span>
+                  <span>关闭窗口时提示已隐藏到托盘</span>
+                </label>
+                <label class="switch-row">
+                  <input type="checkbox" id="toggleNotifyExamExit" />
+                  <span class="switch-track" aria-hidden="true"></span>
+                  <span>退出考试时提示仍在托盘运行</span>
+                </label>
+                <label class="switch-row">
+                  <input type="checkbox" id="toggleSoundUpdateDone" />
+                  <span class="switch-track" aria-hidden="true"></span>
+                  <span>更新下载完成时播放提示音</span>
+                </label>
+              </div>
+            </div>
+          </section>
+
+          <section class="setting-card">
+            <div class="setting-meta">
               <h3>更新</h3>
+              <p>启动时检查新版本：自动检测会弹窗询问，仅通知只发系统通知，仅手动关闭自动检测。</p>
               <p id="updateVersion">检查是否有新版本可用。</p>
               <p class="status-line" id="updateResult" role="status" hidden></p>
             </div>
-            <div class="setting-control">
+            <div class="setting-control setting-control-stack">
+              <div class="segmented" id="updateCheckSegmented" role="group" aria-label="自动检查更新方式">
+                <button type="button" class="segment is-active" id="updateCheckAuto" data-update-check-value="auto" aria-pressed="true">
+                  <span>自动检测</span>
+                </button>
+                <button type="button" class="segment" id="updateCheckNotify" data-update-check-value="notify" aria-pressed="false">
+                  <span>仅通知</span>
+                </button>
+                <button type="button" class="segment" id="updateCheckManual" data-update-check-value="manual" aria-pressed="false">
+                  <span>仅手动</span>
+                </button>
+              </div>
               <button type="button" class="btn btn-secondary" id="btnCheckUpdate">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true">
                   <path d="M21 12a9 9 0 1 1-3.2-6.9"></path>
@@ -185,7 +326,7 @@
             </div>
           </section>
 
-          <p class="settings-foot">关闭主界面的行为可在上方选择；考试中退出考试不会关闭应用。</p>
+          <p class="settings-foot">所有设置修改后立即保存；部分启动相关设置将在下次启动应用时生效。考试中退出考试不会关闭应用。</p>
         </div>
       </section>
     </main>

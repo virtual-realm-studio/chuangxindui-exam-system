@@ -84,7 +84,10 @@ function normalizeOptions(options) {
     getWindow: pick('getWindow'),
     hideMainWindow: pick('hideMainWindow'),
     restoreMainWindow: pick('restoreMainWindow'),
-    setUpdateFlowActive: pick('setUpdateFlowActive')
+    setUpdateFlowActive: pick('setUpdateFlowActive'),
+    notifyAvailable: pick('notifyAvailable'),
+    playUpdateDoneSound: pick('playUpdateDoneSound'),
+    getUpdateCheckMode: pick('getUpdateCheckMode')
   };
 }
 
@@ -468,6 +471,14 @@ async function downloadAndPromptInstall(params) {
 
     console.log('[updater] 更新下载完成：v' + remoteVersion);
     updateWindow.setTaskbarProgress(1);
+    // 下载完成提示音由主进程按用户偏好决定是否播放
+    try {
+      if (actions.playUpdateDoneSound) {
+        actions.playUpdateDoneSound();
+      }
+    } catch (err) {
+      console.warn('[updater] 播放更新完成提示音失败：', errorMessage(err));
+    }
     updateWindow.sendState({
       state: 'done',
       currentVersion,
@@ -635,6 +646,25 @@ async function runCheck(rawOptions) {
     detailLines.push('', String(config.notes));
   }
 
+  // 启动自动检测：仅通知模式不弹模态框，只发系统通知并提示设置页
+  const autoCheckMode = rawOptions && typeof rawOptions.autoCheckMode === 'string'
+    ? rawOptions.autoCheckMode
+    : '';
+  if (autoCheckMode === 'manual') {
+    console.log('[updater] 已关闭启动自动检测');
+    return { status: 'skipped', message: '已关闭启动自动检测' };
+  }
+  if (autoCheckMode === 'notify') {
+    try {
+      if (actions.notifyAvailable) {
+        actions.notifyAvailable({ version: remoteVersion });
+      }
+    } catch (err) {
+      console.warn('[updater] 发送更新通知失败：', errorMessage(err));
+    }
+    return { status: 'available', currentVersion, remoteVersion, notified: true };
+  }
+
   let choice = null;
   try {
     choice = await showMessageBox(resolveParentWindow(actions.getWindow), {
@@ -682,7 +712,25 @@ function scheduleUpdateCheck(options) {
   registerUpdaterLogging();
 
   setTimeout(() => {
-    runCheck(options).catch((err) => {
+    // 延迟期间用户可能已关闭自动检测：触发时按当前设置再判断一次
+    const actions = normalizeOptions(options);
+    let mode = 'auto';
+    try {
+      if (actions.getUpdateCheckMode) {
+        mode = String(actions.getUpdateCheckMode() || 'auto');
+      }
+    } catch (err) {
+      console.warn('[updater] 读取更新检测方式失败：', errorMessage(err));
+    }
+    if (mode === 'manual') {
+      console.log('[updater] 已关闭启动自动检测，跳过本次检查');
+      // 本次未执行检查，放开标记以便稍后切回自动模式时还能调度
+      scheduled = false;
+      return;
+    }
+
+    const merged = { ...(options || {}), autoCheckMode: mode };
+    runCheck(merged).catch((err) => {
       console.warn('[updater] 检查更新出现未预期异常：', errorMessage(err));
     });
   }, CHECK_DELAY_MS);

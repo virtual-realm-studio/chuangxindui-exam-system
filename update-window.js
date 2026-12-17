@@ -155,6 +155,22 @@ function createWindow(options) {
   win.setMenuBarVisibility(false);
   // 与主窗口一致：允许截屏和屏幕共享
   win.setContentProtection(false);
+  // 主界面可能设置了界面缩放，进度窗口固定 100% 避免继承同一 origin 的缩放
+  try {
+    win.webContents.setZoomFactor(1);
+  } catch (err) {
+    // 忽略缩放设置失败
+  }
+  win.webContents.on('did-finish-load', () => {
+    if (!isUsable(win)) {
+      return;
+    }
+    try {
+      win.webContents.setZoomFactor(1);
+    } catch (err) {
+      // 忽略缩放设置失败
+    }
+  });
 
   const contents = win.webContents;
   contents.on('context-menu', (event) => {

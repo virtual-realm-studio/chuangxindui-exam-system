@@ -10,6 +10,17 @@ contextBridge.exposeInMainWorld('homeAPI', {
   startExam: (id) => ipcRenderer.invoke('home:start-exam', id),
   setTheme: (theme) => ipcRenderer.invoke('home:set-theme', theme),
   setCloseBehavior: (value) => ipcRenderer.invoke('home:set-close-behavior', value),
+  setUiScale: (scale) => ipcRenderer.invoke('home:set-ui-scale', scale),
+  setUpdateCheckMode: (mode) => ipcRenderer.invoke('home:set-update-check-mode', mode),
+  setNotification: (key, value) => ipcRenderer.invoke('home:set-notification', key, value),
+  setTrayAction: (value) => ipcRenderer.invoke('home:set-tray-action', value),
+  setLaunchOnBoot: (value) => ipcRenderer.invoke('home:set-launch-on-boot', value),
+  setStartMinimized: (value) => ipcRenderer.invoke('home:set-start-minimized', value),
+  setRememberWindow: (value) => ipcRenderer.invoke('home:set-remember-window', value),
+  setExamSort: (value) => ipcRenderer.invoke('home:set-exam-sort', value),
+  setExamView: (value) => ipcRenderer.invoke('home:set-exam-view', value),
+  setExamOrder: (ids) => ipcRenderer.invoke('home:set-exam-order', ids),
+  setLastView: (view) => ipcRenderer.invoke('home:set-last-view', view),
   exportExam: (id) => ipcRenderer.invoke('home:export-exam', id),
   importExam: () => ipcRenderer.invoke('home:import-exam'),
   checkForUpdates: () => ipcRenderer.invoke('home:check-updates'),
@@ -23,5 +34,10 @@ contextBridge.exposeInMainWorld('homeAPI', {
     const l = (_e, payload) => cb(payload);
     ipcRenderer.on('home:import-result', l);
     return () => ipcRenderer.removeListener('home:import-result', l);
+  },
+  onUpdateAvailable: (cb) => {
+    const l = (_e, payload) => cb(payload);
+    ipcRenderer.on('home:update-available', l);
+    return () => ipcRenderer.removeListener('home:update-available', l);
   }
 });

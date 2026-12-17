@@ -9,9 +9,9 @@ const WORKER_MODULE = pathToFileURL(
   path.join(__dirname, '..', '..', 'worker', 'src', 'index.js')
 ).href;
 
-const INSTALLER_NAME = '创新队考试系统-安装包-2.1.3.exe';
+const INSTALLER_NAME = '创新队考试系统-安装包-2.2.0.exe';
 const LATEST_YML = [
-  'version: 2.1.3',
+  'version: 2.2.0',
   `path: ${INSTALLER_NAME}`,
   'sha512: abcdef',
   'releaseDate: 2026-12-14T00:00:00.000Z'
@@ -142,7 +142,7 @@ test('配置接口解析 latest.yml 并生成更新地址', async () => {
   const response = await dispatch(bucket, '/config');
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({
-    version: '2.1.3',
+    version: '2.2.0',
     notes: '',
     feedUrl: 'https://ks.example.com/update',
     downloadUrl: `https://ks.example.com/update/${encodeURIComponent(INSTALLER_NAME)}`,

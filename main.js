@@ -3,6 +3,8 @@ const {
   BrowserWindow,
   Menu,
   session,
+  screen,
+  shell,
   dialog,
   desktopCapturer,
   ipcMain,
@@ -55,6 +57,22 @@ const WINDOW_BACKGROUNDS = {
   light: '#f3f5fa',
   dark: '#121821'
 };
+
+const DEFAULT_WINDOW_WIDTH = 1100;
+const DEFAULT_WINDOW_HEIGHT = 720;
+const MIN_WINDOW_WIDTH = 900;
+const MIN_WINDOW_HEIGHT = 600;
+
+// 按主题设置解析窗口底色；system 跟随系统当前深浅色
+function resolveThemeBackground(theme) {
+  if (theme === 'dark') {
+    return WINDOW_BACKGROUNDS.dark;
+  }
+  if (theme === 'light') {
+    return WINDOW_BACKGROUNDS.light;
+  }
+  return nativeTheme.shouldUseDarkColors ? WINDOW_BACKGROUNDS.dark : WINDOW_BACKGROUNDS.light;
+}
 
 // 通过令牌完整性级别判断是否已是管理员；失败时回退到 PowerShell 主体身份检测
 function isRunningAsAdmin() {
@@ -264,19 +282,129 @@ function getExamWindow() {
    主界面窗口
    ========================================================= */
 
+// 主题为 system 或系统深浅色变化时，同步主窗口底色
+function applyHomeThemeBackground() {
+  const home = getHomeWindow();
+  if (!home) {
+    return;
+  }
+  try {
+    home.setBackgroundColor(resolveThemeBackground(store.getTheme()));
+  } catch (err) {
+    console.warn('[main] 同步主界面背景色失败：', err && err.message ? err.message : err);
+  }
+}
+
+// 把设置中的界面缩放应用到主界面；缩放只作用于主界面，不影响进度窗口与考试窗口
+function applyUiScaleToWindow(win) {
+  if (!isUsable(win)) {
+    return;
+  }
+  const scale = store.getUiScale();
+  try {
+    win.webContents.setZoomFactor(scale / 100);
+  } catch (err) {
+    console.warn('[main] 应用界面缩放失败：', err && err.message ? err.message : err);
+  }
+}
+
+// 读取上次窗口状态；不记住窗口或位置已不在任何屏幕内时回到默认尺寸并居中
+function resolveInitialWindowBounds() {
+  const fallback = { width: DEFAULT_WINDOW_WIDTH, height: DEFAULT_WINDOW_HEIGHT };
+  if (!store.getRememberWindow()) {
+    return fallback;
+  }
+
+  const saved = store.getWindowBounds();
+  if (!saved) {
+    return fallback;
+  }
+
+  const width = Math.max(MIN_WINDOW_WIDTH, Math.round(saved.width));
+  const height = Math.max(MIN_WINDOW_HEIGHT, Math.round(saved.height));
+
+  let visible = false;
+  try {
+    visible = screen.getAllDisplays().some((display) => {
+      const area = display.workArea;
+      const overlapX = Math.min(saved.x + width, area.x + area.width) - Math.max(saved.x, area.x);
+      const overlapY = Math.min(saved.y + height, area.y + area.height) - Math.max(saved.y, area.y);
+      return overlapX >= 120 && overlapY >= 80;
+    });
+  } catch (err) {
+    visible = false;
+  }
+
+  if (!visible) {
+    return { width, height };
+  }
+
+  return {
+    width,
+    height,
+    x: Math.round(saved.x),
+    y: Math.round(saved.y),
+    maximized: Boolean(saved.maximized)
+  };
+}
+
+let homeBoundsTimer = null;
+
+function saveHomeWindowBounds(win) {
+  if (!isUsable(win) || win !== homeWindow) {
+    return;
+  }
+  if (!store.getRememberWindow()) {
+    return;
+  }
+  try {
+    // 最小化与全屏时不记录尺寸，避免把异常状态写回
+    if (win.isMinimized() || win.isFullScreen()) {
+      return;
+    }
+    const maximized = win.isMaximized();
+    const bounds = maximized ? win.getNormalBounds() : win.getBounds();
+    if (!bounds || bounds.width <= 0 || bounds.height <= 0) {
+      return;
+    }
+    store.setWindowBounds({
+      width: bounds.width,
+      height: bounds.height,
+      x: bounds.x,
+      y: bounds.y,
+      maximized
+    });
+  } catch (err) {
+    console.warn('[main] 保存主界面窗口位置失败：', err && err.message ? err.message : err);
+  }
+}
+
+function scheduleSaveHomeWindowBounds(win) {
+  if (homeBoundsTimer) {
+    clearTimeout(homeBoundsTimer);
+  }
+  homeBoundsTimer = setTimeout(() => {
+    homeBoundsTimer = null;
+    saveHomeWindowBounds(win);
+  }, 400);
+}
+
 // 主界面：普通窗口，无键盘锁定、无置顶巡检
-function createHomeWindow() {
-  const theme = store.getTheme();
-  const win = new BrowserWindow({
-    width: 1100,
-    height: 720,
-    minWidth: 900,
-    minHeight: 600,
+function createHomeWindow(options) {
+  const opts = options || {};
+  const showOnReady = opts.showOnReady !== false;
+  const bounds = resolveInitialWindowBounds();
+
+  const windowOptions = {
+    width: bounds.width,
+    height: bounds.height,
+    minWidth: MIN_WINDOW_WIDTH,
+    minHeight: MIN_WINDOW_HEIGHT,
     show: false,
     autoHideMenuBar: true,
     title: APP_NAME,
     icon: ICON_FILE,
-    backgroundColor: WINDOW_BACKGROUNDS[theme] || WINDOW_BACKGROUNDS.light,
+    backgroundColor: resolveThemeBackground(store.getTheme()),
     webPreferences: {
       devTools: false,
       nodeIntegration: false,
@@ -285,12 +413,28 @@ function createHomeWindow() {
       webviewTag: false,
       preload: HOME_PRELOAD_FILE
     }
-  });
+  };
+  if (typeof bounds.x === 'number' && typeof bounds.y === 'number') {
+    windowOptions.x = bounds.x;
+    windowOptions.y = bounds.y;
+  }
+
+  const win = new BrowserWindow(windowOptions);
 
   homeWindow = win;
+  win.__restoreMaximized = Boolean(bounds.maximized);
   win.setMenuBarVisibility(false);
   // 保持允许截屏与屏幕共享
   win.setContentProtection(false);
+  applyUiScaleToWindow(win);
+
+  const { webContents } = win;
+  webContents.on('did-finish-load', () => {
+    if (win.isDestroyed()) {
+      return;
+    }
+    applyUiScaleToWindow(win);
+  });
 
   win.on('page-title-updated', (event) => {
     event.preventDefault();
@@ -301,18 +445,38 @@ function createHomeWindow() {
     if (win.isDestroyed()) {
       return;
     }
+    if (!showOnReady) {
+      return;
+    }
+    if (win.__restoreMaximized) {
+      try {
+        win.maximize();
+      } catch (err) {
+        // 忽略最大化失败
+      }
+      win.__restoreMaximized = false;
+    }
     win.show();
   });
 
   // 主界面只显示本地页面，禁止新窗口与页面跳转
-  const { webContents } = win;
   webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   webContents.on('will-navigate', (event) => {
     event.preventDefault();
   });
 
+  ['resize', 'move', 'maximize', 'unmaximize'].forEach((eventName) => {
+    win.on(eventName, () => scheduleSaveHomeWindowBounds(win));
+  });
+
   // 关闭按钮 / Alt+F4：按设置隐藏到托盘或退出；托盘不可用或正在退出时放行
   win.on('close', (event) => {
+    if (homeBoundsTimer) {
+      clearTimeout(homeBoundsTimer);
+      homeBoundsTimer = null;
+    }
+    saveHomeWindowBounds(win);
+
     if (isQuitting || !appTray) {
       return;
     }
@@ -322,10 +486,16 @@ function createHomeWindow() {
       return;
     }
     win.hide();
-    appTray.notify(HIDDEN_NOTIFY_BODY);
+    if (store.getNotifications().hideToTray) {
+      appTray.notify(HIDDEN_NOTIFY_BODY);
+    }
   });
 
   win.on('closed', () => {
+    if (homeBoundsTimer) {
+      clearTimeout(homeBoundsTimer);
+      homeBoundsTimer = null;
+    }
     if (homeWindow === win) {
       homeWindow = null;
     }
@@ -391,6 +561,14 @@ function showHomeWindow(view) {
   if (win) {
     if (win.isMinimized()) {
       win.restore();
+    }
+    if (win.__restoreMaximized && !win.isMaximized()) {
+      try {
+        win.maximize();
+      } catch (err) {
+        // 忽略最大化失败
+      }
+      win.__restoreMaximized = false;
     }
     win.show();
     win.focus();
@@ -462,7 +640,13 @@ function quitApp() {
 
 function createAppTray() {
   try {
-    appTray = createTray({ openApp, openSettings, quitApp, focusExam });
+    appTray = createTray({
+      openApp,
+      openSettings,
+      quitApp,
+      focusExam,
+      getClickAction: () => store.getTrayAction()
+    });
     appTray.setExamMode(false);
   } catch (err) {
     // 托盘不可用时主界面关闭不再隐藏，避免应用无法找回
@@ -513,7 +697,9 @@ function onExamClosed() {
     home.hide();
   }
 
-  appTray.notify(EXAM_EXIT_NOTIFY_BODY);
+  if (store.getNotifications().examExit) {
+    appTray.notify(EXAM_EXIT_NOTIFY_BODY);
+  }
 }
 
 async function startExam(id) {
@@ -588,6 +774,11 @@ async function startExam(id) {
       appTray.setExamMode(true);
     }
 
+    // 记录最近使用时间，供「最近使用」排序；内置考试固定置顶无需记录
+    if (!exam.builtin) {
+      store.markExamUsed(exam.id);
+    }
+
     return { ok: true };
   } catch (err) {
     console.warn('[main] 创建考试窗口失败：', err && err.message ? err.message : err);
@@ -633,13 +824,36 @@ function restoreMainWindow() {
   home.focus();
 }
 
+function playUpdateDoneSound() {
+  if (!store.getNotifications().updateDoneSound) {
+    return;
+  }
+  try {
+    shell.beep();
+  } catch (err) {
+    console.warn('[main] 播放更新完成提示音失败：', err && err.message ? err.message : err);
+  }
+}
+
+// 「仅通知」模式：发系统通知并提示设置页，不弹模态框
+function notifyUpdateAvailable(info) {
+  const version = info && info.version ? String(info.version) : '';
+  if (appTray && version) {
+    appTray.notify('发现新版本 v' + version + '，可在设置中查看并更新');
+  }
+  sendToHome('home:update-available', { version });
+}
+
 function buildUpdateOptions() {
   return {
     isBlocked: () => Boolean(getExamWindow()) || updateFlowActive,
     getWindow: () => homeWindow,
     hideMainWindow,
     restoreMainWindow,
-    setUpdateFlowActive
+    setUpdateFlowActive,
+    getUpdateCheckMode: () => store.getUpdateCheckMode(),
+    notifyAvailable: notifyUpdateAvailable,
+    playUpdateDoneSound
   };
 }
 
@@ -922,7 +1136,12 @@ if (E2E_MODE) {
   global.__examE2E = {
     getPendingExamFile: () => pendingExamFile,
     flushPendingExamFile: () => queueExamFile(pendingExamFile),
-    secondInstance: (argv) => handleSecondInstance(null, argv)
+    secondInstance: (argv) => handleSecondInstance(null, argv),
+    trayActivate: () => {
+      if (appTray && typeof appTray.activate === 'function') {
+        appTray.activate();
+      }
+    }
   };
 }
 
@@ -1056,6 +1275,22 @@ async function showAboutDialog() {
   return { ok: true };
 }
 
+// 开机自启动只在打包后的 Windows 正式运行时写入系统启动项；开发态与测试环境不触碰系统设置
+function applyLaunchOnBoot(enabled) {
+  if (process.platform !== 'win32' || E2E_MODE || isDefaultAppLaunch()) {
+    return;
+  }
+  try {
+    app.setLoginItemSettings({
+      openAtLogin: Boolean(enabled),
+      path: process.execPath,
+      args: []
+    });
+  } catch (err) {
+    console.warn('[main] 设置开机自启动失败：', err && err.message ? err.message : err);
+  }
+}
+
 function registerIpcHandlers() {
   handleHome('home:get-state', () => store.getState());
 
@@ -1072,13 +1307,51 @@ function registerIpcHandlers() {
     if (result && result.ok) {
       nativeTheme.themeSource = result.theme;
       // 同步主界面底色，避免切换后窗口背景与新主题不一致而闪白
-      const home = getHomeWindow();
-      if (home) {
-        home.setBackgroundColor(WINDOW_BACKGROUNDS[result.theme] || WINDOW_BACKGROUNDS.light);
-      }
+      applyHomeThemeBackground();
     }
     return result;
   });
+
+  handleHome('home:set-ui-scale', (_event, scale) => {
+    const result = store.setUiScale(scale);
+    if (result && result.ok) {
+      applyUiScaleToWindow(getHomeWindow());
+    }
+    return result;
+  });
+
+  handleHome('home:set-update-check-mode', (_event, mode) => {
+    const result = store.setUpdateCheckMode(mode);
+    // 从「仅手动」切回自动检测时补一次启动检查；同一进程内只会调度一次
+    if (result && result.ok && result.updateCheckMode !== 'manual' && !E2E_MODE) {
+      scheduleUpdateCheck(buildUpdateOptions());
+    }
+    return result;
+  });
+
+  handleHome('home:set-notification', (_event, key, value) => store.setNotification(key, value));
+
+  handleHome('home:set-tray-action', (_event, value) => store.setTrayAction(value));
+
+  handleHome('home:set-launch-on-boot', (_event, value) => {
+    const result = store.setLaunchOnBoot(value);
+    if (result && result.ok) {
+      applyLaunchOnBoot(result.launchOnBoot);
+    }
+    return result;
+  });
+
+  handleHome('home:set-start-minimized', (_event, value) => store.setStartMinimized(value));
+
+  handleHome('home:set-remember-window', (_event, value) => store.setRememberWindow(value));
+
+  handleHome('home:set-exam-sort', (_event, value) => store.setExamSort(value));
+
+  handleHome('home:set-exam-view', (_event, value) => store.setExamView(value));
+
+  handleHome('home:set-exam-order', (_event, ids) => store.setExamOrder(ids));
+
+  handleHome('home:set-last-view', (_event, view) => store.setLastView(view));
 
   handleHome(
     'home:check-updates',
@@ -1171,16 +1444,25 @@ if (ensureAdministrator()) {
         // 先清理开发态遗留快捷方式，避免首个窗口与通知沿用 Electron 身份
         cleanupStaleDevShortcut();
         nativeTheme.themeSource = store.getTheme();
+        // 主题跟随系统时，系统深浅色切换需要同步主窗口底色
+        nativeTheme.on('updated', () => {
+          if (store.getTheme() === 'system') {
+            applyHomeThemeBackground();
+          }
+        });
         configureSessionPermissions();
         registerIpcHandlers();
-        createHomeWindow();
+        // 先建托盘再建主界面：启动最小化到托盘需要据此决定是否显示窗口
+        createAppTray();
+        const hideOnStart = store.getStartMinimized() && Boolean(appTray) && !pendingExamFile;
+        createHomeWindow({ showOnReady: !hideOnStart });
         // 启动参数带入的配置文件：等主界面显示后再导入（E2E 由测试钩子显式触发）
         if (pendingExamFile && !E2E_MODE) {
           queueExamFile(pendingExamFile);
         }
-        createAppTray();
-        // 启动自动检查：内部延迟 5 秒且单次调度
-        if (!E2E_MODE) {
+        applyLaunchOnBoot(store.getLaunchOnBoot());
+        // 启动自动检查：仅自动/仅通知模式调度；内部延迟 5 秒且单次调度
+        if (!E2E_MODE && store.getUpdateCheckMode() !== 'manual') {
           scheduleUpdateCheck(buildUpdateOptions());
         }
       })
