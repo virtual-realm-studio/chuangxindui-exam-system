@@ -72,6 +72,7 @@
     lastView: 'home',
     bootstrapped: false,
     pendingView: null,
+    systemAppearance: null,
     draggingId: null,
     searchQuery: '',
     settingsQuery: '',
@@ -101,6 +102,7 @@
     systemDarkQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
     if (systemDarkQuery) {
       var onSystemThemeChange = function () {
+        state.systemAppearance = systemDarkQuery.matches ? 'dark' : 'light';
         if (state.theme === 'system') {
           applyTheme('system');
         }
@@ -126,6 +128,7 @@
     subscribeNavigate();
     subscribeImportResult();
     subscribeUpdateAvailable();
+    subscribeThemeAppearance();
     refreshState();
   }
 
@@ -302,6 +305,33 @@
       }
     } catch (err) {
       /* 更新提示订阅失败不影响主界面使用 */
+    }
+  }
+
+  function subscribeThemeAppearance() {
+    if (!api || typeof api.onThemeAppearance !== 'function') {
+      return;
+    }
+
+    try {
+      var unsubscribe = api.onThemeAppearance(function (payload) {
+        var appearance = payload && (payload.appearance === 'dark' || payload.appearance === 'light')
+          ? payload.appearance
+          : '';
+        if (!appearance) {
+          return;
+        }
+        state.systemAppearance = appearance;
+        if (state.theme === 'system') {
+          applyTheme('system');
+        }
+      });
+
+      if (typeof unsubscribe === 'function') {
+        window.addEventListener('beforeunload', unsubscribe, { once: true });
+      }
+    } catch (err) {
+      /* 系统主题订阅失败不影响主界面使用 */
     }
   }
 
@@ -790,6 +820,9 @@
     if (theme === 'light') {
       return 'light';
     }
+    if (state.systemAppearance === 'dark' || state.systemAppearance === 'light') {
+      return state.systemAppearance;
+    }
     return systemDarkQuery && systemDarkQuery.matches ? 'dark' : 'light';
   }
 
@@ -830,6 +863,7 @@
 
     var previous = state.theme;
     state.themeBusy = true;
+    state.systemAppearance = null;
     applyTheme(target);
 
     if (!api || typeof api.setTheme !== 'function') {

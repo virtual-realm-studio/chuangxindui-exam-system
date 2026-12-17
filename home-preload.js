@@ -53,5 +53,10 @@ contextBridge.exposeInMainWorld('homeAPI', {
     const l = (_e, payload) => cb(payload);
     ipcRenderer.on('home:update-available', l);
     return () => ipcRenderer.removeListener('home:update-available', l);
+  },
+  onThemeAppearance: (cb) => {
+    const l = (_e, payload) => cb(payload);
+    ipcRenderer.on('home:theme-appearance', l);
+    return () => ipcRenderer.removeListener('home:theme-appearance', l);
   }
 });

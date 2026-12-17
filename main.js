@@ -1691,6 +1691,10 @@ if (ensureAdministrator()) {
         nativeTheme.on('updated', () => {
           if (store.getTheme() === 'system') {
             applyHomeThemeBackground();
+            // 部分环境下渲染进程的 prefers-color-scheme 不会实时更新，这里主动通知主界面
+            sendToHome('home:theme-appearance', {
+              appearance: nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
+            });
           }
         });
         configureSessionPermissions();
