@@ -51,6 +51,11 @@ const EXAM_EXIT_NOTIFY_BODY = '已退出考试，应用仍在系统托盘运行�
 const EXAM_FILE_EXT = '.cxdkh';
 const EXAM_FILE_MAX_BYTES = 256 * 1024;
 const EXAM_FILE_FILTER = [{ name: '创新队考试配置文件', extensions: ['cxdkh'] }];
+
+// 考试配置方案（个性化设置 + 全部自定义考试）
+const PROFILE_FILE_EXT = '.cxdprofile';
+const PROFILE_FILE_MAX_BYTES = 1024 * 1024;
+const PROFILE_FILE_FILTER = [{ name: '创新队考试配置方案', extensions: ['cxdprofile'] }];
 const IMPORT_EXAM_BLOCKED_BODY = '考试进行中，无法导入考试配置';
 
 const WINDOW_BACKGROUNDS = {
@@ -422,7 +427,7 @@ function createHomeWindow(options) {
   const win = new BrowserWindow(windowOptions);
 
   homeWindow = win;
-  win.__restoreMaximized = Boolean(bounds.maximized);
+  win.__restoreMaximized = Boolean(bounds.maximized) || store.getStartMaximized();
   win.setMenuBarVisibility(false);
   // 保持允许截屏与屏幕共享
   win.setContentProtection(false);
@@ -645,7 +650,8 @@ function createAppTray() {
       openSettings,
       quitApp,
       focusExam,
-      getClickAction: () => store.getTrayAction()
+      getClickAction: () => store.getTrayAction(),
+      getNotifySilent: () => store.getNotifications().silent
     });
     appTray.setExamMode(false);
   } catch (err) {
@@ -685,13 +691,23 @@ function onExamClosed() {
     return;
   }
 
+  if (store.getNotifications().examExitSound) {
+    beepSystemSound();
+  }
+
   // 托盘不可用时不做隐藏，直接显示主界面，保证应用仍可使用
   if (!appTray) {
     showHomeWindow();
     return;
   }
 
-  // 退出考试后主界面保持隐藏，只能从托盘重新打开
+  // 设置要求退出考试后直接显示主界面
+  if (store.getExitExamAction() === 'home') {
+    showHomeWindow();
+    return;
+  }
+
+  // 默认退出考试后主界面保持隐藏，只能从托盘重新打开
   const home = getHomeWindow();
   if (home && home.isVisible()) {
     home.hide();
@@ -717,33 +733,38 @@ async function startExam(id) {
     return { ok: false, error: '更新进行中，请稍后再试' };
   }
 
-  const parent = getHomeWindow();
-  const options = {
-    type: 'info',
-    title: '进入考试',
-    message: `即将进入考试「${exam.name}」`,
-    detail: [
-      '考试期间将全屏并启用键盘锁定：',
-      '· 按 Alt+F4 退出考试',
-      '· 按 F11 切换全屏 / 退出全屏',
-      '',
-      '退出考试不会关闭应用，而是隐藏到系统托盘，可通过托盘图标重新打开。'
-    ].join('\n'),
-    buttons: ['进入考试', '取消'],
-    defaultId: 0,
-    cancelId: 1,
-    noLink: true
-  };
+  if (!store.getSkipExamConfirm()) {
+    const parent = getHomeWindow();
+    const exitHint = store.getExitExamAction() === 'home'
+      ? '退出考试不会关闭应用，将返回主界面。'
+      : '退出考试不会关闭应用，而是隐藏到系统托盘，可通过托盘图标重新打开。';
+    const options = {
+      type: 'info',
+      title: '进入考试',
+      message: `即将进入考试「${exam.name}」`,
+      detail: [
+        '考试期间将全屏并启用键盘锁定：',
+        '· 按 Alt+F4 退出考试',
+        '· 按 F11 切换全屏 / 退出全屏',
+        '',
+        exitHint
+      ].join('\n'),
+      buttons: ['进入考试', '取消'],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true
+    };
 
-  let choice;
-  try {
-    choice = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options);
-  } catch (err) {
-    return { ok: false, error: '无法进入考试' };
-  }
+    let choice;
+    try {
+      choice = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options);
+    } catch (err) {
+      return { ok: false, error: '无法进入考试' };
+    }
 
-  if (!choice || choice.response !== 0) {
-    return { ok: false, cancelled: true };
+    if (!choice || choice.response !== 0) {
+      return { ok: false, cancelled: true };
+    }
   }
 
   // 确认框停留期间状态可能已变化：退出、更新启动或已存在考试窗口，均不再创建
@@ -824,14 +845,32 @@ function restoreMainWindow() {
   home.focus();
 }
 
+function beepSystemSound() {
+  try {
+    shell.beep();
+  } catch (err) {
+    console.warn('[main] 播放提示音失败：', err && err.message ? err.message : err);
+  }
+}
+
 function playUpdateDoneSound() {
   if (!store.getNotifications().updateDoneSound) {
     return;
   }
-  try {
-    shell.beep();
-  } catch (err) {
-    console.warn('[main] 播放更新完成提示音失败：', err && err.message ? err.message : err);
+  beepSystemSound();
+}
+
+// 把存储中的设置同步到运行时（主题、缩放、开机自启动等）
+function applyRuntimeSettings() {
+  nativeTheme.themeSource = store.getTheme();
+  applyHomeThemeBackground();
+  applyUiScaleToWindow(getHomeWindow());
+  applyLaunchOnBoot(store.getLaunchOnBoot());
+}
+
+function scheduleAutoUpdateCheck() {
+  if (!E2E_MODE && store.getUpdateCheckMode() !== 'manual') {
+    scheduleUpdateCheck(buildUpdateOptions());
   }
 }
 
@@ -852,6 +891,7 @@ function buildUpdateOptions() {
     restoreMainWindow,
     setUpdateFlowActive,
     getUpdateCheckMode: () => store.getUpdateCheckMode(),
+    autoDownload: () => store.getAutoDownloadUpdate(),
     notifyAvailable: notifyUpdateAvailable,
     playUpdateDoneSound
   };
@@ -1072,6 +1112,181 @@ async function pickAndImportExam() {
   }
 
   return importExamFromFile(choice.filePaths[0]);
+}
+
+// 导出考试配置方案（个性化设置 + 全部自定义考试）
+async function exportProfileConfig() {
+  const built = store.buildProfilePayload();
+  if (!built || !built.ok) {
+    return built;
+  }
+
+  const parent = getHomeWindow();
+  const defaultPath = path.join(
+    app.getPath('documents'),
+    `创新队考试配置方案${PROFILE_FILE_EXT}`
+  );
+  const options = {
+    title: '导出考试配置方案',
+    defaultPath,
+    filters: PROFILE_FILE_FILTER,
+    properties: ['createDirectory', 'showOverwriteConfirmation']
+  };
+
+  let choice;
+  try {
+    choice = parent ? await dialog.showSaveDialog(parent, options) : await dialog.showSaveDialog(options);
+  } catch (err) {
+    console.warn('[main] 打开方案导出对话框失败：', err && err.message ? err.message : err);
+    return { ok: false, error: '保存文件失败，请检查磁盘或安全软件后重试' };
+  }
+
+  if (!choice || choice.canceled || !choice.filePath) {
+    return { cancelled: true };
+  }
+
+  const file = choice.filePath.toLowerCase().endsWith(PROFILE_FILE_EXT)
+    ? choice.filePath
+    : `${choice.filePath}${PROFILE_FILE_EXT}`;
+
+  try {
+    fs.writeFileSync(file, JSON.stringify(built.payload, null, 2), 'utf8');
+  } catch (err) {
+    console.warn('[main] 写入考试配置方案失败：', err && err.message ? err.message : err);
+    return { ok: false, error: '保存文件失败，请检查磁盘或安全软件后重试' };
+  }
+
+  return { ok: true, path: file };
+}
+
+// 导入考试配置方案：覆盖当前设置与自定义考试列表
+async function importProfileConfig() {
+  const parent = getHomeWindow();
+  const options = {
+    title: '导入考试配置方案',
+    filters: PROFILE_FILE_FILTER,
+    properties: ['openFile']
+  };
+
+  let choice;
+  try {
+    choice = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options);
+  } catch (err) {
+    console.warn('[main] 打开方案导入对话框失败：', err && err.message ? err.message : err);
+    return { ok: false, error: '无法导入考试配置方案' };
+  }
+
+  if (!choice || choice.canceled || !choice.filePaths || !choice.filePaths.length) {
+    return { cancelled: true };
+  }
+
+  const filePath = choice.filePaths[0];
+  let stat;
+  try {
+    stat = fs.statSync(filePath);
+  } catch (err) {
+    return { ok: false, error: '无法读取配置文件，请确认文件存在' };
+  }
+  if (!stat.isFile()) {
+    return { ok: false, error: '无法读取配置文件，请确认文件存在' };
+  }
+  if (stat.size > PROFILE_FILE_MAX_BYTES) {
+    return { ok: false, error: '配置方案文件超过 1 MB，无法导入' };
+  }
+
+  let text;
+  try {
+    text = fs.readFileSync(filePath, 'utf8');
+  } catch (err) {
+    return { ok: false, error: '无法读取配置文件，请检查权限后重试' };
+  }
+
+  const parsed = store.parseProfileFile(text);
+  if (!parsed.ok) {
+    return { ok: false, error: parsed.error };
+  }
+
+  const confirmOptions = {
+    type: 'warning',
+    title: '导入考试配置方案',
+    message: '导入将覆盖当前设置与自定义考试列表',
+    detail: [
+      `包含 ${parsed.exams.length} 个自定义考试`,
+      '现有设置与自定义考试将被替换，内置考试保留。'
+    ].join('\n'),
+    buttons: ['导入覆盖', '取消'],
+    defaultId: 0,
+    cancelId: 1,
+    noLink: true
+  };
+
+  let confirm;
+  try {
+    confirm = parent
+      ? await dialog.showMessageBox(parent, confirmOptions)
+      : await dialog.showMessageBox(confirmOptions);
+  } catch (err) {
+    console.warn('[main] 显示方案导入确认框失败：', err && err.message ? err.message : err);
+    return { ok: false, error: '无法导入考试配置方案' };
+  }
+
+  if (!confirm || confirm.response !== 0) {
+    return { cancelled: true };
+  }
+
+  const result = store.importProfile(parsed);
+  if (!result || !result.ok) {
+    return { ok: false, error: result && result.error ? result.error : '无法导入考试配置方案' };
+  }
+
+  applyRuntimeSettings();
+  scheduleAutoUpdateCheck();
+  return { ok: true, examCount: result.examCount };
+}
+
+// 恢复数据备份：二次确认后替换当前数据并同步运行时设置
+async function restoreBackupWithConfirm(name) {
+  const parent = getHomeWindow();
+  const options = {
+    type: 'warning',
+    title: '恢复数据备份',
+    message: '确定恢复该备份吗？',
+    detail: '当前设置与考试列表将被备份内容替换，恢复后无法撤销。',
+    buttons: ['恢复', '取消'],
+    defaultId: 0,
+    cancelId: 1,
+    noLink: true
+  };
+
+  let choice;
+  try {
+    choice = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options);
+  } catch (err) {
+    console.warn('[main] 显示恢复备份确认框失败：', err && err.message ? err.message : err);
+    return { ok: false, error: '无法恢复备份' };
+  }
+
+  if (!choice || choice.response !== 0) {
+    return { cancelled: true };
+  }
+
+  const result = store.restoreBackup(name);
+  if (!result || !result.ok) {
+    return { ok: false, error: result && result.error ? result.error : '无法恢复备份' };
+  }
+
+  applyRuntimeSettings();
+  scheduleAutoUpdateCheck();
+  return { ok: true };
+}
+
+function resetAppSettings() {
+  const result = store.resetSettings();
+  if (result && result.ok) {
+    applyRuntimeSettings();
+    scheduleAutoUpdateCheck();
+  }
+  return result;
 }
 
 // 从命令行参数中提取第一个有效的 .cxdkh 文件路径
@@ -1353,6 +1568,34 @@ function registerIpcHandlers() {
 
   handleHome('home:set-last-view', (_event, view) => store.setLastView(view));
 
+  handleHome('home:set-accent-color', (_event, value) => store.setAccentColor(value));
+
+  handleHome('home:set-compact-mode', (_event, value) => store.setCompactMode(value));
+
+  handleHome('home:set-high-contrast', (_event, value) => store.setHighContrast(value));
+
+  handleHome('home:set-start-maximized', (_event, value) => store.setStartMaximized(value));
+
+  handleHome('home:set-skip-exam-confirm', (_event, value) => store.setSkipExamConfirm(value));
+
+  handleHome('home:set-exit-exam-action', (_event, value) => store.setExitExamAction(value));
+
+  handleHome('home:set-auto-download-update', (_event, value) => store.setAutoDownloadUpdate(value));
+
+  handleHome('home:set-auto-backup', (_event, value) => store.setAutoBackup(value));
+
+  handleHome('home:set-backup-limit', (_event, value) => store.setBackupLimit(value));
+
+  handleHome('home:reset-settings', () => resetAppSettings());
+
+  handleHome('home:export-profile', () => exportProfileConfig());
+
+  handleHome('home:import-profile', () => importProfileConfig());
+
+  handleHome('home:list-backups', () => store.listBackups());
+
+  handleHome('home:restore-backup', (_event, name) => restoreBackupWithConfirm(name));
+
   handleHome(
     'home:check-updates',
     () => checkForUpdatesNow(buildUpdateOptions()),
@@ -1452,6 +1695,8 @@ if (ensureAdministrator()) {
         });
         configureSessionPermissions();
         registerIpcHandlers();
+        // 每天首次启动自动备份一次数据
+        store.backupIfNeeded();
         // 先建托盘再建主界面：启动最小化到托盘需要据此决定是否显示窗口
         createAppTray();
         const hideOnStart = store.getStartMinimized() && Boolean(appTray) && !pendingExamFile;
@@ -1462,9 +1707,7 @@ if (ensureAdministrator()) {
         }
         applyLaunchOnBoot(store.getLaunchOnBoot());
         // 启动自动检查：仅自动/仅通知模式调度；内部延迟 5 秒且单次调度
-        if (!E2E_MODE && store.getUpdateCheckMode() !== 'manual') {
-          scheduleUpdateCheck(buildUpdateOptions());
-        }
+        scheduleAutoUpdateCheck();
       })
       .catch((err) => {
         console.warn('[main] 启动初始化失败：', err && err.message ? err.message : err);

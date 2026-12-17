@@ -15,6 +15,10 @@ const BUILTIN_EXAM = {
 };
 
 const DATA_FILE = 'data.json';
+const BACKUP_DIR = 'backups';
+const BACKUP_PATTERN = /^data-\d{8}-\d{6}-\d{3}(?:-\d+)?\.json$/;
+const PROFILE_FORMAT = 'cxdprofile';
+const PROFILE_VERSION = 1;
 const THEMES = ['light', 'dark', 'system'];
 const CLOSE_BEHAVIORS = ['tray', 'quit'];
 const DEFAULT_CLOSE_BEHAVIOR = 'tray';
@@ -24,11 +28,16 @@ const TRAY_ACTIONS = ['openApp', 'openSettings', 'none'];
 const EXAM_SORTS = ['custom', 'recent', 'name'];
 const EXAM_VIEWS = ['grid', 'list'];
 const LAST_VIEWS = ['home', 'settings'];
-const NOTIFICATION_KEYS = ['hideToTray', 'examExit', 'updateDoneSound'];
+const ACCENT_COLORS = ['blue', 'green', 'purple'];
+const EXIT_EXAM_ACTIONS = ['hide', 'home'];
+const BACKUP_LIMITS = [5, 10, 20];
+const NOTIFICATION_KEYS = ['hideToTray', 'examExit', 'updateDoneSound', 'examExitSound', 'silent'];
 const NOTIFICATION_DEFAULTS = {
   hideToTray: true,
   examExit: true,
-  updateDoneSound: false
+  updateDoneSound: false,
+  examExitSound: false,
+  silent: false
 };
 
 function dataDir() {
@@ -41,20 +50,48 @@ function dataFile() {
   return path.join(dataDir(), DATA_FILE);
 }
 
+function backupDir() {
+  return path.join(dataDir(), BACKUP_DIR);
+}
+
+// 统一的设置字段清洗：用于加载、配置方案解析与导入
+function sanitizeSettings(raw) {
+  const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const uiScale = Number(source.uiScale);
+  const backupLimit = Number(source.backupLimit);
+
+  return {
+    theme: THEMES.includes(source.theme) ? source.theme : 'light',
+    closeBehavior: CLOSE_BEHAVIORS.includes(source.closeBehavior)
+      ? source.closeBehavior
+      : DEFAULT_CLOSE_BEHAVIOR,
+    uiScale: UI_SCALES.includes(uiScale) ? uiScale : 100,
+    updateCheckMode: UPDATE_CHECK_MODES.includes(source.updateCheckMode)
+      ? source.updateCheckMode
+      : 'auto',
+    autoDownloadUpdate: normalizeBoolean(source.autoDownloadUpdate, false),
+    notifications: sanitizeNotifications(source.notifications),
+    trayAction: TRAY_ACTIONS.includes(source.trayAction) ? source.trayAction : 'openApp',
+    launchOnBoot: normalizeBoolean(source.launchOnBoot, false),
+    startMinimized: normalizeBoolean(source.startMinimized, false),
+    startMaximized: normalizeBoolean(source.startMaximized, false),
+    rememberWindow: normalizeBoolean(source.rememberWindow, true),
+    examSort: EXAM_SORTS.includes(source.examSort) ? source.examSort : 'custom',
+    examView: EXAM_VIEWS.includes(source.examView) ? source.examView : 'grid',
+    accentColor: ACCENT_COLORS.includes(source.accentColor) ? source.accentColor : 'blue',
+    compactMode: normalizeBoolean(source.compactMode, false),
+    highContrast: normalizeBoolean(source.highContrast, false),
+    skipExamConfirm: normalizeBoolean(source.skipExamConfirm, false),
+    exitExamAction: EXIT_EXAM_ACTIONS.includes(source.exitExamAction) ? source.exitExamAction : 'hide',
+    autoBackup: normalizeBoolean(source.autoBackup, true),
+    backupLimit: BACKUP_LIMITS.includes(backupLimit) ? backupLimit : 10
+  };
+}
+
 function defaultData() {
   return {
     version: 1,
-    theme: 'light',
-    closeBehavior: DEFAULT_CLOSE_BEHAVIOR,
-    uiScale: 100,
-    updateCheckMode: 'auto',
-    notifications: { ...NOTIFICATION_DEFAULTS },
-    trayAction: 'openApp',
-    launchOnBoot: false,
-    startMinimized: false,
-    rememberWindow: true,
-    examSort: 'custom',
-    examView: 'grid',
+    ...sanitizeSettings({}),
     examOrder: [],
     windowBounds: null,
     lastView: 'home',
@@ -72,7 +109,9 @@ function sanitizeNotifications(raw) {
   return {
     hideToTray: normalizeBoolean(source.hideToTray, NOTIFICATION_DEFAULTS.hideToTray),
     examExit: normalizeBoolean(source.examExit, NOTIFICATION_DEFAULTS.examExit),
-    updateDoneSound: normalizeBoolean(source.updateDoneSound, NOTIFICATION_DEFAULTS.updateDoneSound)
+    updateDoneSound: normalizeBoolean(source.updateDoneSound, NOTIFICATION_DEFAULTS.updateDoneSound),
+    examExitSound: normalizeBoolean(source.examExitSound, NOTIFICATION_DEFAULTS.examExitSound),
+    silent: normalizeBoolean(source.silent, NOTIFICATION_DEFAULTS.silent)
   };
 }
 
@@ -207,6 +246,33 @@ function backupBrokenFile(file) {
   }
 }
 
+// 归一化完整数据对象；结构非法返回 null
+function normalizeData(parsed) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
+      (parsed.exams !== undefined && !Array.isArray(parsed.exams))) {
+    return null;
+  }
+
+  const exams = [];
+  const seen = new Set();
+  (parsed.exams || []).forEach((raw) => {
+    const exam = sanitizeExam(raw);
+    if (exam && !seen.has(exam.id)) {
+      seen.add(exam.id);
+      exams.push(exam);
+    }
+  });
+
+  return {
+    version: 1,
+    ...sanitizeSettings(parsed),
+    examOrder: buildExamOrder(parsed.examOrder, exams),
+    windowBounds: sanitizeWindowBounds(parsed.windowBounds),
+    lastView: LAST_VIEWS.includes(parsed.lastView) ? parsed.lastView : 'home',
+    exams
+  };
+}
+
 // 读取数据；任何异常都回退默认值，绝不抛出
 function load() {
   const file = dataFile();
@@ -225,46 +291,12 @@ function load() {
     return defaultData();
   }
 
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
-      (parsed.exams !== undefined && !Array.isArray(parsed.exams))) {
+  const normalized = normalizeData(parsed);
+  if (!normalized) {
     backupBrokenFile(file);
     return defaultData();
   }
-
-  const exams = [];
-  const seen = new Set();
-  (parsed.exams || []).forEach((raw) => {
-    const exam = sanitizeExam(raw);
-    if (exam && !seen.has(exam.id)) {
-      seen.add(exam.id);
-      exams.push(exam);
-    }
-  });
-
-  const uiScale = Number(parsed.uiScale);
-
-  return {
-    version: 1,
-    theme: THEMES.includes(parsed.theme) ? parsed.theme : 'light',
-    closeBehavior: CLOSE_BEHAVIORS.includes(parsed.closeBehavior)
-      ? parsed.closeBehavior
-      : DEFAULT_CLOSE_BEHAVIOR,
-    uiScale: UI_SCALES.includes(uiScale) ? uiScale : 100,
-    updateCheckMode: UPDATE_CHECK_MODES.includes(parsed.updateCheckMode)
-      ? parsed.updateCheckMode
-      : 'auto',
-    notifications: sanitizeNotifications(parsed.notifications),
-    trayAction: TRAY_ACTIONS.includes(parsed.trayAction) ? parsed.trayAction : 'openApp',
-    launchOnBoot: normalizeBoolean(parsed.launchOnBoot, false),
-    startMinimized: normalizeBoolean(parsed.startMinimized, false),
-    rememberWindow: normalizeBoolean(parsed.rememberWindow, true),
-    examSort: EXAM_SORTS.includes(parsed.examSort) ? parsed.examSort : 'custom',
-    examView: EXAM_VIEWS.includes(parsed.examView) ? parsed.examView : 'grid',
-    examOrder: buildExamOrder(parsed.examOrder, exams),
-    windowBounds: sanitizeWindowBounds(parsed.windowBounds),
-    lastView: LAST_VIEWS.includes(parsed.lastView) ? parsed.lastView : 'home',
-    exams
-  };
+  return normalized;
 }
 
 const SAVE_FAILED_ERROR = '保存失败，请检查磁盘或安全软件后重试';
@@ -301,20 +333,10 @@ function listExams() {
 function getState() {
   const data = load();
   return {
-    theme: data.theme,
-    closeBehavior: data.closeBehavior,
-    uiScale: data.uiScale,
-    updateCheckMode: data.updateCheckMode,
+    ...data,
     notifications: { ...data.notifications },
-    trayAction: data.trayAction,
-    launchOnBoot: data.launchOnBoot,
-    startMinimized: data.startMinimized,
-    rememberWindow: data.rememberWindow,
-    examSort: data.examSort,
-    examView: data.examView,
     examOrder: data.examOrder.slice(),
     windowBounds: data.windowBounds ? { ...data.windowBounds } : null,
-    lastView: data.lastView,
     exams: [BUILTIN_EXAM, ...sortCustomExams(data.exams, data)]
   };
 }
@@ -567,6 +589,122 @@ function markExamUsed(id) {
   return { ok: true };
 }
 
+function setAccentColor(value) {
+  if (!ACCENT_COLORS.includes(value)) return { ok: false, error: '无效的强调色' };
+
+  const data = load();
+  data.accentColor = value;
+  if (!save(data)) return { ok: false, error: SAVE_FAILED_ERROR };
+  return { ok: true, accentColor: value };
+}
+
+function setCompactMode(value) {
+  if (typeof value !== 'boolean') return { ok: false, error: '无效的紧凑布局设置' };
+
+  const data = load();
+  data.compactMode = value;
+  if (!save(data)) return { ok: false, error: SAVE_FAILED_ERROR };
+  return { ok: true, compactMode: value };
+}
+
+function setHighContrast(value) {
+  if (typeof value !== 'boolean') return { ok: false, error: '无效的高对比度设置' };
+
+  const data = load();
+  data.highContrast = value;
+  if (!save(data)) return { ok: false, error: SAVE_FAILED_ERROR };
+  return { ok: true, highContrast: value };
+}
+
+function getStartMaximized() {
+  return load().startMaximized;
+}
+
+function setStartMaximized(value) {
+  if (typeof value !== 'boolean') return { ok: false, error: '无效的启动最大化设置' };
+
+  const data = load();
+  data.startMaximized = value;
+  if (!save(data)) return { ok: false, error: SAVE_FAILED_ERROR };
+  return { ok: true, startMaximized: value };
+}
+
+function getSkipExamConfirm() {
+  return load().skipExamConfirm;
+}
+
+function getExitExamAction() {
+  return load().exitExamAction;
+}
+
+function getAutoDownloadUpdate() {
+  return load().autoDownloadUpdate;
+}
+
+function setSkipExamConfirm(value) {
+  if (typeof value !== 'boolean') return { ok: false, error: '无效的考试确认设置' };
+
+  const data = load();
+  data.skipExamConfirm = value;
+  if (!save(data)) return { ok: false, error: SAVE_FAILED_ERROR };
+  return { ok: true, skipExamConfirm: value };
+}
+
+function setExitExamAction(value) {
+  if (!EXIT_EXAM_ACTIONS.includes(value)) return { ok: false, error: '无效的退出考试行为' };
+
+  const data = load();
+  data.exitExamAction = value;
+  if (!save(data)) return { ok: false, error: SAVE_FAILED_ERROR };
+  return { ok: true, exitExamAction: value };
+}
+
+function setAutoDownloadUpdate(value) {
+  if (typeof value !== 'boolean') return { ok: false, error: '无效的自动下载更新设置' };
+
+  const data = load();
+  data.autoDownloadUpdate = value;
+  if (!save(data)) return { ok: false, error: SAVE_FAILED_ERROR };
+  return { ok: true, autoDownloadUpdate: value };
+}
+
+function setAutoBackup(value) {
+  if (typeof value !== 'boolean') return { ok: false, error: '无效的自动备份设置' };
+
+  const data = load();
+  data.autoBackup = value;
+  if (!save(data)) return { ok: false, error: SAVE_FAILED_ERROR };
+  return { ok: true, autoBackup: value };
+}
+
+function setBackupLimit(value) {
+  const limit = Number(value);
+  if (!BACKUP_LIMITS.includes(limit)) return { ok: false, error: '无效的备份保留数量' };
+
+  const data = load();
+  data.backupLimit = limit;
+  if (!save(data)) return { ok: false, error: SAVE_FAILED_ERROR };
+  return { ok: true, backupLimit: limit };
+}
+
+// 恢复默认设置：保留考试列表与自定义顺序
+function resetSettings() {
+  const data = load();
+  if (data.autoBackup) {
+    createBackup();
+  }
+  const defaults = defaultData();
+  const next = {
+    ...defaults,
+    exams: data.exams,
+    examOrder: data.examOrder,
+    windowBounds: null,
+    lastView: 'home'
+  };
+  if (!save(next)) return { ok: false, error: SAVE_FAILED_ERROR };
+  return { ok: true };
+}
+
 function getExam(id) {
   return listExams().find((item) => item.id === id) || null;
 }
@@ -683,6 +821,262 @@ function importExam(parsedExam, strategy, existingId) {
   return { ok: true, mode: 'new', exam };
 }
 
+/* =========================================================
+   配置方案导出 / 导入
+   ========================================================= */
+
+// 导出当前设置与全部自定义考试（按自定义顺序）
+function buildProfilePayload() {
+  const data = load();
+  const orderedIds = buildExamOrder(data.examOrder, data.exams);
+  const byId = new Map(data.exams.map((exam) => [exam.id, exam]));
+
+  const exams = orderedIds
+    .map((id) => byId.get(id))
+    .filter(Boolean)
+    .map((exam) => ({
+      name: exam.name,
+      url: exam.url,
+      icon: exam.icon,
+      createdAt: exam.createdAt,
+      lastUsedAt: exam.lastUsedAt
+    }));
+
+  return {
+    ok: true,
+    payload: {
+      format: PROFILE_FORMAT,
+      version: PROFILE_VERSION,
+      app: '创新队考试系统',
+      exportedAt: new Date().toISOString(),
+      settings: sanitizeSettings(data),
+      exams
+    }
+  };
+}
+
+// 解析配置方案文件：校验格式、清洗设置与考试
+function parseProfileFile(text) {
+  if (typeof text !== 'string') return { ok: false, error: '文件内容不是有效的 JSON' };
+
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    return { ok: false, error: '文件内容不是有效的 JSON' };
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed.format !== PROFILE_FORMAT) {
+    return { ok: false, error: '不是有效的创新队考试配置方案' };
+  }
+
+  if (!Array.isArray(parsed.exams)) {
+    return { ok: false, error: '配置方案缺少考试列表' };
+  }
+
+  const exams = [];
+  for (const raw of parsed.exams) {
+    const checked = validateInput(raw);
+    if (!checked.ok) {
+      return { ok: false, error: '配置方案包含无效的考试信息' };
+    }
+    const createdAt = typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt)
+      ? raw.createdAt
+      : 0;
+    const lastUsedAt = typeof raw.lastUsedAt === 'number' && Number.isFinite(raw.lastUsedAt) && raw.lastUsedAt > 0
+      ? raw.lastUsedAt
+      : 0;
+    exams.push({
+      name: checked.name,
+      url: checked.url,
+      icon: checked.icon,
+      createdAt,
+      lastUsedAt
+    });
+  }
+
+  return {
+    ok: true,
+    settings: sanitizeSettings(parsed.settings),
+    exams
+  };
+}
+
+// 导入配置方案：替换设置与自定义考试列表，保留当前窗口位置与停留页面
+function importProfile(input) {
+  if (!input || typeof input !== 'object' || !Array.isArray(input.exams)) {
+    return { ok: false, error: '无效的配置方案' };
+  }
+
+  const data = load();
+  if (data.autoBackup) {
+    createBackup();
+  }
+
+  const settings = sanitizeSettings(input.settings);
+  const exams = [];
+  const seen = new Set();
+
+  input.exams.forEach((raw) => {
+    const checked = validateInput(raw);
+    if (!checked.ok) return;
+    let id = crypto.randomUUID();
+    while (seen.has(id)) id = crypto.randomUUID();
+    seen.add(id);
+
+    const createdAt = typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt)
+      ? raw.createdAt
+      : Date.now();
+    const lastUsedAt = typeof raw.lastUsedAt === 'number' && Number.isFinite(raw.lastUsedAt) && raw.lastUsedAt > 0
+      ? raw.lastUsedAt
+      : 0;
+
+    exams.push({
+      id,
+      name: checked.name,
+      url: checked.url,
+      icon: checked.icon,
+      createdAt,
+      lastUsedAt
+    });
+  });
+
+  const next = {
+    ...data,
+    ...settings,
+    exams,
+    examOrder: exams.map((exam) => exam.id),
+    windowBounds: data.windowBounds,
+    lastView: data.lastView
+  };
+
+  if (!save(next)) return { ok: false, error: SAVE_FAILED_ERROR };
+  return { ok: true, examCount: exams.length };
+}
+
+/* =========================================================
+   数据备份与恢复
+   ========================================================= */
+
+function formatBackupStamp(date) {
+  const value = date || new Date();
+  const pad = (num, length) => String(num).padStart(length, '0');
+  return [
+    value.getFullYear(),
+    pad(value.getMonth() + 1, 2),
+    pad(value.getDate(), 2),
+    '-',
+    pad(value.getHours(), 2),
+    pad(value.getMinutes(), 2),
+    pad(value.getSeconds(), 2),
+    '-',
+    pad(value.getMilliseconds(), 3)
+  ].join('');
+}
+
+function isBackupName(name) {
+  return typeof name === 'string' && BACKUP_PATTERN.test(name) && path.basename(name) === name;
+}
+
+function listBackupNames() {
+  try {
+    return fs
+      .readdirSync(backupDir())
+      .filter((name) => BACKUP_PATTERN.test(name))
+      .sort((a, b) => b.localeCompare(a));
+  } catch (err) {
+    return [];
+  }
+}
+
+function pruneBackups() {
+  const limit = load().backupLimit;
+  const names = listBackupNames();
+  names.slice(limit).forEach((name) => {
+    try {
+      fs.unlinkSync(path.join(backupDir(), name));
+    } catch (err) {
+      // 删除旧备份失败忽略
+    }
+  });
+}
+
+function createBackup() {
+  const file = dataFile();
+  if (!fs.existsSync(file)) return null;
+
+  try {
+    const dir = backupDir();
+    fs.mkdirSync(dir, { recursive: true });
+    const base = `data-${formatBackupStamp()}`;
+    let suffix = 0;
+    let name = `${base}-${String(suffix).padStart(4, '0')}.json`;
+    while (fs.existsSync(path.join(dir, name))) {
+      suffix += 1;
+      name = `${base}-${String(suffix).padStart(4, '0')}.json`;
+    }
+    fs.copyFileSync(file, path.join(dir, name));
+    pruneBackups();
+    const stat = fs.statSync(path.join(dir, name));
+    return { name, size: stat.size, mtime: stat.mtimeMs };
+  } catch (err) {
+    console.warn('[store] 创建备份失败：', err && err.message ? err.message : err);
+    return null;
+  }
+}
+
+// 启动时自动备份：每天最多一份；未开启自动备份或数据文件不存在时跳过
+function backupIfNeeded() {
+  const data = load();
+  if (!data.autoBackup) return null;
+  const file = dataFile();
+  if (!fs.existsSync(file)) return null;
+
+  const names = listBackupNames();
+  const today = formatBackupStamp().slice(0, 8);
+  if (names.length && names[0].startsWith(`data-${today}-`)) {
+    return null;
+  }
+  return createBackup();
+}
+
+function listBackups() {
+  return listBackupNames()
+    .map((name) => {
+      try {
+        const stat = fs.statSync(path.join(backupDir(), name));
+        return { name, size: stat.size, mtime: stat.mtimeMs };
+      } catch (err) {
+        return null;
+      }
+    })
+    .filter(Boolean);
+}
+
+function restoreBackup(name) {
+  if (!isBackupName(name)) return { ok: false, error: '无效的备份文件' };
+
+  const file = path.join(backupDir(), name);
+  let text;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    return { ok: false, error: '备份文件不存在' };
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    return { ok: false, error: '备份文件已损坏' };
+  }
+
+  const normalized = normalizeData(parsed);
+  if (!normalized) return { ok: false, error: '备份文件已损坏' };
+  if (!save(normalized)) return { ok: false, error: SAVE_FAILED_ERROR };
+  return { ok: true };
+}
+
 module.exports = {
   BUILTIN_EXAM,
   THEMES,
@@ -694,6 +1088,10 @@ module.exports = {
   EXAM_SORTS,
   EXAM_VIEWS,
   LAST_VIEWS,
+  ACCENT_COLORS,
+  EXIT_EXAM_ACTIONS,
+  BACKUP_LIMITS,
+  PROFILE_FORMAT,
   NOTIFICATION_KEYS,
   NOTIFICATION_DEFAULTS,
   getState,
@@ -729,9 +1127,30 @@ module.exports = {
   getWindowBounds,
   setWindowBounds,
   markExamUsed,
+  setAccentColor,
+  setCompactMode,
+  setHighContrast,
+  getStartMaximized,
+  setStartMaximized,
+  getSkipExamConfirm,
+  setSkipExamConfirm,
+  getExitExamAction,
+  setExitExamAction,
+  getAutoDownloadUpdate,
+  setAutoDownloadUpdate,
+  setAutoBackup,
+  setBackupLimit,
+  resetSettings,
   getExam,
   buildExportPayload,
   parseExamFile,
   findConflict,
-  importExam
+  importExam,
+  buildProfilePayload,
+  parseProfileFile,
+  importProfile,
+  createBackup,
+  backupIfNeeded,
+  listBackups,
+  restoreBackup
 };

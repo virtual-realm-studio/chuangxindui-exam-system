@@ -33,13 +33,28 @@ test('默认状态为浅色、关闭到托盘、仅内置考试', () => {
   expect(state.closeBehavior).toBe('tray');
   expect(state.uiScale).toBe(100);
   expect(state.updateCheckMode).toBe('auto');
-  expect(state.notifications).toEqual({ hideToTray: true, examExit: true, updateDoneSound: false });
+  expect(state.notifications).toEqual({
+    hideToTray: true,
+    examExit: true,
+    updateDoneSound: false,
+    examExitSound: false,
+    silent: false
+  });
   expect(state.trayAction).toBe('openApp');
   expect(state.launchOnBoot).toBe(false);
   expect(state.startMinimized).toBe(false);
+  expect(state.startMaximized).toBe(false);
   expect(state.rememberWindow).toBe(true);
   expect(state.examSort).toBe('custom');
   expect(state.examView).toBe('grid');
+  expect(state.accentColor).toBe('blue');
+  expect(state.compactMode).toBe(false);
+  expect(state.highContrast).toBe(false);
+  expect(state.skipExamConfirm).toBe(false);
+  expect(state.exitExamAction).toBe('hide');
+  expect(state.autoBackup).toBe(true);
+  expect(state.backupLimit).toBe(10);
+  expect(state.autoDownloadUpdate).toBe(false);
   expect(state.lastView).toBe('home');
   expect(state.windowBounds).toBeNull();
   expect(state.exams).toHaveLength(1);
@@ -160,15 +175,53 @@ test('个性化设置读写与非法值处理', () => {
 
   expect(store.setNotification('hideToTray', false)).toEqual({
     ok: true,
-    notifications: { hideToTray: false, examExit: true, updateDoneSound: false }
+    notifications: {
+      hideToTray: false,
+      examExit: true,
+      updateDoneSound: false,
+      examExitSound: false,
+      silent: false
+    }
   });
   expect(store.setNotification('updateDoneSound', true)).toEqual({
     ok: true,
-    notifications: { hideToTray: false, examExit: true, updateDoneSound: true }
+    notifications: {
+      hideToTray: false,
+      examExit: true,
+      updateDoneSound: true,
+      examExitSound: false,
+      silent: false
+    }
+  });
+  expect(store.setNotification('silent', true)).toEqual({
+    ok: true,
+    notifications: {
+      hideToTray: false,
+      examExit: true,
+      updateDoneSound: true,
+      examExitSound: false,
+      silent: true
+    }
+  });
+  expect(store.setNotification('examExitSound', true)).toEqual({
+    ok: true,
+    notifications: {
+      hideToTray: false,
+      examExit: true,
+      updateDoneSound: true,
+      examExitSound: true,
+      silent: true
+    }
   });
   expect(store.setNotification('unknown', true)).toEqual({ ok: false, error: '无效的通知设置' });
   expect(store.setNotification('examExit', 'no')).toEqual({ ok: false, error: '无效的通知设置' });
-  expect(store.getNotifications()).toEqual({ hideToTray: false, examExit: true, updateDoneSound: true });
+  expect(store.getNotifications()).toEqual({
+    hideToTray: false,
+    examExit: true,
+    updateDoneSound: true,
+    examExitSound: true,
+    silent: true
+  });
 
   expect(store.setTrayAction('openSettings')).toEqual({ ok: true, trayAction: 'openSettings' });
   expect(store.getTrayAction()).toBe('openSettings');
@@ -206,7 +259,13 @@ test('个性化设置读写与非法值处理', () => {
   expect(state).toMatchObject({
     uiScale: 110,
     updateCheckMode: 'notify',
-    notifications: { hideToTray: false, examExit: true, updateDoneSound: true },
+    notifications: {
+      hideToTray: false,
+      examExit: true,
+      updateDoneSound: true,
+      examExitSound: true,
+      silent: true
+    },
     trayAction: 'openSettings',
     launchOnBoot: true,
     startMinimized: true,
@@ -448,4 +507,167 @@ test('导入方式与目标 id 非法时拒绝写入', () => {
       store.BUILTIN_EXAM.id
     )
   ).toEqual({ ok: false, error: '考试不存在' });
+});
+
+test('新增个性化设置读写与非法值处理', () => {
+  expect(store.setAccentColor('green')).toEqual({ ok: true, accentColor: 'green' });
+  expect(store.setAccentColor('pink')).toEqual({ ok: false, error: '无效的强调色' });
+  expect(store.setCompactMode(true)).toEqual({ ok: true, compactMode: true });
+  expect(store.setCompactMode('yes')).toEqual({ ok: false, error: '无效的紧凑布局设置' });
+  expect(store.setHighContrast(true)).toEqual({ ok: true, highContrast: true });
+  expect(store.setHighContrast(1)).toEqual({ ok: false, error: '无效的高对比度设置' });
+  expect(store.setStartMaximized(true)).toEqual({ ok: true, startMaximized: true });
+  expect(store.setStartMaximized('1')).toEqual({ ok: false, error: '无效的启动最大化设置' });
+  expect(store.setSkipExamConfirm(true)).toEqual({ ok: true, skipExamConfirm: true });
+  expect(store.setSkipExamConfirm('1')).toEqual({ ok: false, error: '无效的考试确认设置' });
+  expect(store.setExitExamAction('home')).toEqual({ ok: true, exitExamAction: 'home' });
+  expect(store.setExitExamAction('close')).toEqual({ ok: false, error: '无效的退出考试行为' });
+  expect(store.setAutoDownloadUpdate(true)).toEqual({ ok: true, autoDownloadUpdate: true });
+  expect(store.setAutoDownloadUpdate('1')).toEqual({ ok: false, error: '无效的自动下载更新设置' });
+  expect(store.setAutoBackup(false)).toEqual({ ok: true, autoBackup: false });
+  expect(store.setAutoBackup('no')).toEqual({ ok: false, error: '无效的自动备份设置' });
+  expect(store.setBackupLimit(20)).toEqual({ ok: true, backupLimit: 20 });
+  expect(store.setBackupLimit(7)).toEqual({ ok: false, error: '无效的备份保留数量' });
+
+  expect(store.getState()).toMatchObject({
+    accentColor: 'green',
+    compactMode: true,
+    highContrast: true,
+    startMaximized: true,
+    skipExamConfirm: true,
+    exitExamAction: 'home',
+    autoDownloadUpdate: true,
+    autoBackup: false,
+    backupLimit: 20
+  });
+});
+
+test('恢复默认设置保留考试列表与自定义顺序', () => {
+  store.addExam({ name: '甲', url: 'https://a.example.com/' });
+  store.addExam({ name: '乙', url: 'https://b.example.com/' });
+  const custom = store.listExams().filter((exam) => !exam.builtin);
+  const ids = custom.map((exam) => exam.id);
+  store.setExamOrder([ids[1], ids[0]]);
+  store.setTheme('dark');
+  store.setAccentColor('purple');
+  store.setUiScale(125);
+  store.setCompactMode(true);
+  store.setBackupLimit(20);
+  store.setWindowBounds({ width: 1000, height: 640, x: 10, y: 10, maximized: false });
+  store.setLastView('settings');
+
+  expect(store.resetSettings()).toEqual({ ok: true });
+  const state = store.getState();
+  expect(state.theme).toBe('light');
+  expect(state.accentColor).toBe('blue');
+  expect(state.uiScale).toBe(100);
+  expect(state.compactMode).toBe(false);
+  expect(state.backupLimit).toBe(10);
+  expect(state.windowBounds).toBeNull();
+  expect(state.lastView).toBe('home');
+  expect(state.exams.filter((exam) => !exam.builtin).map((exam) => exam.id)).toEqual([
+    ids[1],
+    ids[0]
+  ]);
+});
+
+test('配置方案导出、解析与导入', () => {
+  store.addExam({ name: '甲', url: 'https://a.example.com/' });
+  store.addExam({ name: '乙', url: 'https://b.example.com/', icon: 'https://b.example.com/i.png' });
+  store.setTheme('dark');
+  store.setAccentColor('purple');
+  store.setUiScale(125);
+  store.setExitExamAction('home');
+
+  const built = store.buildProfilePayload();
+  expect(built.ok).toBe(true);
+  expect(built.payload).toMatchObject({
+    format: store.PROFILE_FORMAT,
+    version: 1,
+    app: '创新队考试系统',
+    settings: {
+      theme: 'dark',
+      accentColor: 'purple',
+      uiScale: 125,
+      exitExamAction: 'home'
+    }
+  });
+  expect(built.payload.exams.map((exam) => exam.name)).toEqual(['乙', '甲']);
+
+  expect(store.parseProfileFile('{bad')).toEqual({ ok: false, error: '文件内容不是有效的 JSON' });
+  expect(store.parseProfileFile('{}')).toEqual({
+    ok: false,
+    error: '不是有效的创新队考试配置方案'
+  });
+  expect(store.parseProfileFile(JSON.stringify({ format: 'cxdprofile' }))).toEqual({
+    ok: false,
+    error: '配置方案缺少考试列表'
+  });
+  expect(
+    store.parseProfileFile(
+      JSON.stringify({ format: 'cxdprofile', exams: [{ name: '坏考试', url: 'ftp://a.com' }] })
+    )
+  ).toEqual({ ok: false, error: '配置方案包含无效的考试信息' });
+
+  const parsed = store.parseProfileFile(JSON.stringify(built.payload));
+  expect(parsed.ok).toBe(true);
+  expect(parsed.exams).toHaveLength(2);
+  expect(parsed.settings.accentColor).toBe('purple');
+
+  expect(store.importProfile(parsed)).toEqual({ ok: true, examCount: 2 });
+  const state = store.getState();
+  expect(state.theme).toBe('dark');
+  expect(state.accentColor).toBe('purple');
+  expect(state.uiScale).toBe(125);
+  expect(state.exitExamAction).toBe('home');
+  expect(state.exams.filter((exam) => !exam.builtin).map((exam) => exam.name)).toEqual([
+    '乙',
+    '甲'
+  ]);
+  expect(state.exams.some((exam) => exam.builtin)).toBe(true);
+});
+
+test('备份创建、清理与恢复', () => {
+  store.addExam({ name: '原考试', url: 'https://orig.example.com/' });
+  store.setTheme('light');
+
+  const first = store.createBackup();
+  expect(first && first.name).toMatch(/^data-\d{8}-\d{6}-\d{3}-\d{4}\.json$/);
+  expect(store.listBackups()).toHaveLength(1);
+
+  store.setTheme('dark');
+  const second = store.createBackup();
+  expect(store.listBackups()).toHaveLength(2);
+
+  const list = store.listBackups();
+  expect(list[0].name).toBe(second.name);
+  expect(list[0].size).toBeGreaterThan(0);
+  expect(typeof list[0].mtime).toBe('number');
+
+  // 同一天已有备份时跳过自动备份
+  expect(store.backupIfNeeded()).toBeNull();
+
+  expect(store.restoreBackup(first.name)).toEqual({ ok: true });
+  expect(store.getTheme()).toBe('light');
+  expect(store.restoreBackup('../evil.json')).toEqual({ ok: false, error: '无效的备份文件' });
+  expect(store.restoreBackup('data-20000101-000000-000-0000.json')).toEqual({
+    ok: false,
+    error: '备份文件不存在'
+  });
+
+  store.setBackupLimit(5);
+  for (let i = 0; i < 7; i += 1) {
+    store.createBackup();
+  }
+  expect(store.listBackups().length).toBeLessThanOrEqual(5);
+
+  fs.mkdirSync(path.join(dataDir, 'backups'), { recursive: true });
+  fs.writeFileSync(path.join(dataDir, 'backups', 'data-20000101-000000-001-0000.json'), '{bad', 'utf8');
+  expect(store.restoreBackup('data-20000101-000000-001-0000.json')).toEqual({
+    ok: false,
+    error: '备份文件已损坏'
+  });
+
+  store.setAutoBackup(false);
+  expect(store.backupIfNeeded()).toBeNull();
 });

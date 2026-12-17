@@ -31,7 +31,13 @@
     scaleBusy: false,
     updateCheckMode: 'auto',
     updateCheckBusy: false,
-    notifications: { hideToTray: true, examExit: true, updateDoneSound: false },
+    notifications: {
+      hideToTray: true,
+      examExit: true,
+      updateDoneSound: false,
+      examExitSound: false,
+      silent: false
+    },
     notificationBusy: {},
     trayAction: 'openApp',
     trayBusy: false,
@@ -39,18 +45,43 @@
     launchOnBootBusy: false,
     startMinimized: false,
     startMinimizedBusy: false,
+    startMaximized: false,
+    startMaximizedBusy: false,
     rememberWindow: true,
     rememberWindowBusy: false,
     examSort: 'custom',
     examSortBusy: false,
     examView: 'grid',
     examViewBusy: false,
+    accentColor: 'blue',
+    accentBusy: false,
+    compactMode: false,
+    compactModeBusy: false,
+    highContrast: false,
+    highContrastBusy: false,
+    skipExamConfirm: false,
+    skipExamConfirmBusy: false,
+    exitExamAction: 'hide',
+    exitExamBusy: false,
+    autoDownloadUpdate: false,
+    autoDownloadUpdateBusy: false,
+    autoBackup: true,
+    autoBackupBusy: false,
+    backupLimit: 10,
+    backupLimitBusy: false,
     lastView: 'home',
     bootstrapped: false,
     pendingView: null,
     draggingId: null,
+    searchQuery: '',
+    settingsQuery: '',
     importing: false,
     exportingId: null,
+    backupLoading: false,
+    backupRestoring: false,
+    backupList: [],
+    resetSubmitting: false,
+    profileBusy: false,
     lastFocused: null
   };
 
@@ -109,6 +140,10 @@
       'examGrid',
       'examCount',
       'examSortHint',
+      'examSearch',
+      'btnClearExamSearch',
+      'settingsSearch',
+      'settingsEmpty',
       'emptyState',
       'emptyTitle',
       'emptyDesc',
@@ -119,12 +154,19 @@
       'themeLight',
       'themeDark',
       'themeSystem',
+      'accentSegmented',
+      'accentBlue',
+      'accentGreen',
+      'accentPurple',
       'scaleSegmented',
       'scale100',
       'scale110',
       'scale125',
+      'toggleCompactMode',
+      'toggleHighContrast',
       'toggleRememberWindow',
       'toggleStartMinimized',
+      'toggleStartMaximized',
       'toggleLaunchOnBoot',
       'closeSegmented',
       'closeTray',
@@ -136,17 +178,40 @@
       'viewSegmented',
       'viewGrid',
       'viewList',
+      'exitSegmented',
+      'exitHide',
+      'exitHome',
+      'toggleSkipExamConfirm',
       'traySegmented',
       'trayOpenApp',
       'trayOpenSettings',
       'trayNone',
       'toggleNotifyHide',
       'toggleNotifyExamExit',
+      'toggleNotifySilent',
+      'toggleExamExitSound',
       'toggleSoundUpdateDone',
       'updateCheckSegmented',
       'updateCheckAuto',
       'updateCheckNotify',
       'updateCheckManual',
+      'toggleAutoDownloadUpdate',
+      'toggleAutoBackup',
+      'backupLimitSegmented',
+      'backupLimit5',
+      'backupLimit10',
+      'backupLimit20',
+      'btnOpenBackups',
+      'btnExportProfile',
+      'btnImportProfile',
+      'btnResetSettings',
+      'backupModal',
+      'backupList',
+      'backupEmpty',
+      'btnBackupClose',
+      'resetModal',
+      'btnResetCancel',
+      'btnResetOk',
       'updateVersion',
       'updateResult',
       'btnCheckUpdate',
@@ -338,14 +403,23 @@
     }
 
     applyTheme(snapshot.theme);
+    applyAccentColor(snapshot.accentColor);
+    applyCompactMode(snapshot.compactMode);
+    applyHighContrast(snapshot.highContrast);
     applyCloseBehavior(snapshot.closeBehavior);
     applyUiScale(snapshot.uiScale);
     applyUpdateCheckMode(snapshot.updateCheckMode);
+    applyAutoDownloadUpdate(snapshot.autoDownloadUpdate);
     applyTrayAction(snapshot.trayAction);
     applyExamView(snapshot.examView);
     applyRememberWindow(snapshot.rememberWindow);
     applyLaunchOnBoot(snapshot.launchOnBoot);
     applyStartMinimized(snapshot.startMinimized);
+    applyStartMaximized(snapshot.startMaximized);
+    applySkipExamConfirm(snapshot.skipExamConfirm);
+    applyExitExamAction(snapshot.exitExamAction);
+    applyAutoBackup(snapshot.autoBackup);
+    applyBackupLimit(snapshot.backupLimit);
     applyNotifications(snapshot.notifications);
     state.lastView = snapshot.lastView === 'settings' ? 'settings' : 'home';
 
@@ -374,9 +448,21 @@
 
   function renderExams() {
     var frag = document.createDocumentFragment();
+    var query = state.searchQuery ? state.searchQuery.toLowerCase() : '';
+    var visible = [];
 
     for (var i = 0; i < state.exams.length; i += 1) {
-      frag.appendChild(createExamCard(state.exams[i]));
+      var exam = state.exams[i];
+      if (query) {
+        var matches =
+          exam.name.toLowerCase().indexOf(query) !== -1 ||
+          exam.url.toLowerCase().indexOf(query) !== -1;
+        if (!matches) {
+          continue;
+        }
+      }
+      visible.push(exam);
+      frag.appendChild(createExamCard(exam));
     }
 
     dom.examGrid.replaceChildren(frag);
@@ -391,23 +477,33 @@
     }
 
     if (dom.examCount) {
-      dom.examCount.textContent = '共 ' + total + ' 个考试';
+      dom.examCount.textContent = query
+        ? '显示 ' + visible.length + ' / ' + total + ' 个考试'
+        : '共 ' + total + ' 个考试';
+    }
+
+    if (dom.btnClearExamSearch) {
+      dom.btnClearExamSearch.hidden = !query;
     }
 
     if (dom.examSortHint) {
-      dom.examSortHint.hidden = !(state.examSort === 'custom' && custom > 1);
+      dom.examSortHint.hidden = !(state.examSort === 'custom' && custom > 1 && !query);
     }
 
     if (dom.examGrid) {
       dom.examGrid.classList.toggle('is-list', state.examView === 'list');
     }
 
+    var showEmpty = query ? visible.length === 0 : custom === 0;
     if (dom.emptyState) {
-      dom.emptyState.hidden = custom > 0;
+      dom.emptyState.hidden = !showEmpty;
     }
 
     if (dom.emptyTitle && dom.emptyDesc) {
-      if (total === 0) {
+      if (query && visible.length === 0) {
+        dom.emptyTitle.textContent = '没有匹配的考试';
+        dom.emptyDesc.textContent = '换个关键词试试，或清空搜索框。';
+      } else if (total === 0) {
         dom.emptyTitle.textContent = '暂时没有考试数据';
         dom.emptyDesc.textContent = '请点击「新建考试」添加，或稍后重新打开应用。';
       } else {
@@ -422,7 +518,7 @@
     card.className = exam.builtin ? 'exam-card is-builtin' : 'exam-card';
     card.dataset.id = exam.id;
 
-    if (!exam.builtin && state.examSort === 'custom') {
+    if (!exam.builtin && state.examSort === 'custom' && !state.searchQuery) {
       card.draggable = true;
       card.classList.add('is-draggable');
     }
@@ -825,8 +921,105 @@
   var NOTIFICATION_CONTROLS = {
     hideToTray: 'toggleNotifyHide',
     examExit: 'toggleNotifyExamExit',
-    updateDoneSound: 'toggleSoundUpdateDone'
+    updateDoneSound: 'toggleSoundUpdateDone',
+    examExitSound: 'toggleExamExitSound',
+    silent: 'toggleNotifySilent'
   };
+
+  function applyAccentColor(color) {
+    state.accentColor = color === 'green' || color === 'purple' ? color : 'blue';
+    document.documentElement.setAttribute('data-accent', state.accentColor);
+    setSegmentedActive(
+      [dom.accentBlue, dom.accentGreen, dom.accentPurple],
+      'accentValue',
+      state.accentColor
+    );
+  }
+
+  function changeAccentColor(raw) {
+    persistPreference(
+      {
+        key: 'accentColor',
+        busyKey: 'accentBusy',
+        api: 'setAccentColor',
+        resultKey: 'accentColor',
+        normalize: function (value) {
+          return value === 'green' || value === 'purple' ? value : 'blue';
+        },
+        apply: applyAccentColor,
+        announce: function (value) {
+          if (value === 'green') {
+            return '强调色已切换为绿色';
+          }
+          if (value === 'purple') {
+            return '强调色已切换为紫色';
+          }
+          return '强调色已切换为蓝色';
+        },
+        error: '强调色设置失败，已恢复原设置'
+      },
+      raw
+    );
+  }
+
+  function applyCompactMode(value) {
+    state.compactMode = value === true;
+    document.documentElement.setAttribute('data-density', state.compactMode ? 'compact' : 'normal');
+    if (dom.toggleCompactMode) {
+      dom.toggleCompactMode.checked = state.compactMode;
+    }
+  }
+
+  function applyHighContrast(value) {
+    state.highContrast = value === true;
+    document.documentElement.setAttribute('data-contrast', state.highContrast ? 'high' : 'normal');
+    if (dom.toggleHighContrast) {
+      dom.toggleHighContrast.checked = state.highContrast;
+    }
+  }
+
+  function applyStartMaximized(value) {
+    state.startMaximized = value === true;
+    if (dom.toggleStartMaximized) {
+      dom.toggleStartMaximized.checked = state.startMaximized;
+    }
+  }
+
+  function applySkipExamConfirm(value) {
+    state.skipExamConfirm = value === true;
+    if (dom.toggleSkipExamConfirm) {
+      dom.toggleSkipExamConfirm.checked = state.skipExamConfirm;
+    }
+  }
+
+  function applyExitExamAction(action) {
+    state.exitExamAction = action === 'home' ? 'home' : 'hide';
+    setSegmentedActive([dom.exitHide, dom.exitHome], 'exitValue', state.exitExamAction);
+  }
+
+  function applyAutoDownloadUpdate(value) {
+    state.autoDownloadUpdate = value === true;
+    if (dom.toggleAutoDownloadUpdate) {
+      dom.toggleAutoDownloadUpdate.checked = state.autoDownloadUpdate;
+    }
+  }
+
+  function applyAutoBackup(value) {
+    state.autoBackup = value !== false;
+    if (dom.toggleAutoBackup) {
+      dom.toggleAutoBackup.checked = state.autoBackup;
+    }
+  }
+
+  function applyBackupLimit(limit) {
+    var num = Number(limit);
+    state.backupLimit = num === 5 || num === 20 ? num : 10;
+    setSegmentedActive(
+      [dom.backupLimit5, dom.backupLimit10, dom.backupLimit20],
+      'backupLimitValue',
+      state.backupLimit
+    );
+  }
 
   function setSegmentedActive(buttons, dataKey, value) {
     buttons.forEach(function (btn) {
@@ -913,7 +1106,9 @@
     state.notifications = {
       hideToTray: source.hideToTray !== false,
       examExit: source.examExit !== false,
-      updateDoneSound: source.updateDoneSound === true
+      updateDoneSound: source.updateDoneSound === true,
+      examExitSound: source.examExitSound === true,
+      silent: source.silent === true
     };
     Object.keys(NOTIFICATION_CONTROLS).forEach(function (key) {
       applyNotificationToggle(key, state.notifications[key]);
@@ -1156,6 +1351,163 @@
     );
   }
 
+  function changeBooleanPreference(options, value) {
+    persistPreference(
+      {
+        key: options.key,
+        busyKey: options.busyKey,
+        api: options.api,
+        resultKey: options.resultKey,
+        normalize: function (raw) {
+          return raw === true;
+        },
+        apply: options.apply,
+        announce: function (next) {
+          return next ? options.on : options.off;
+        },
+        error: options.error
+      },
+      value
+    );
+  }
+
+  function changeCompactMode(value) {
+    changeBooleanPreference(
+      {
+        key: 'compactMode',
+        busyKey: 'compactModeBusy',
+        api: 'setCompactMode',
+        resultKey: 'compactMode',
+        apply: applyCompactMode,
+        on: '已开启紧凑布局',
+        off: '已关闭紧凑布局',
+        error: '紧凑布局设置失败，已恢复原设置'
+      },
+      value
+    );
+  }
+
+  function changeHighContrast(value) {
+    changeBooleanPreference(
+      {
+        key: 'highContrast',
+        busyKey: 'highContrastBusy',
+        api: 'setHighContrast',
+        resultKey: 'highContrast',
+        apply: applyHighContrast,
+        on: '已开启高对比度',
+        off: '已关闭高对比度',
+        error: '高对比度设置失败，已恢复原设置'
+      },
+      value
+    );
+  }
+
+  function changeStartMaximized(value) {
+    changeBooleanPreference(
+      {
+        key: 'startMaximized',
+        busyKey: 'startMaximizedBusy',
+        api: 'setStartMaximized',
+        resultKey: 'startMaximized',
+        apply: applyStartMaximized,
+        on: '已开启启动时最大化',
+        off: '已关闭启动时最大化',
+        error: '启动最大化设置失败，已恢复原设置'
+      },
+      value
+    );
+  }
+
+  function changeSkipExamConfirm(value) {
+    changeBooleanPreference(
+      {
+        key: 'skipExamConfirm',
+        busyKey: 'skipExamConfirmBusy',
+        api: 'setSkipExamConfirm',
+        resultKey: 'skipExamConfirm',
+        apply: applySkipExamConfirm,
+        on: '已开启跳过进入考试确认弹窗',
+        off: '已关闭跳过进入考试确认弹窗',
+        error: '考试确认设置失败，已恢复原设置'
+      },
+      value
+    );
+  }
+
+  function changeAutoDownloadUpdate(value) {
+    changeBooleanPreference(
+      {
+        key: 'autoDownloadUpdate',
+        busyKey: 'autoDownloadUpdateBusy',
+        api: 'setAutoDownloadUpdate',
+        resultKey: 'autoDownloadUpdate',
+        apply: applyAutoDownloadUpdate,
+        on: '已开启发现更新后自动下载',
+        off: '已关闭发现更新后自动下载',
+        error: '自动下载更新设置失败，已恢复原设置'
+      },
+      value
+    );
+  }
+
+  function changeAutoBackup(value) {
+    changeBooleanPreference(
+      {
+        key: 'autoBackup',
+        busyKey: 'autoBackupBusy',
+        api: 'setAutoBackup',
+        resultKey: 'autoBackup',
+        apply: applyAutoBackup,
+        on: '已开启自动备份',
+        off: '已关闭自动备份',
+        error: '自动备份设置失败，已恢复原设置'
+      },
+      value
+    );
+  }
+
+  function changeExitExamAction(raw) {
+    persistPreference(
+      {
+        key: 'exitExamAction',
+        busyKey: 'exitExamBusy',
+        api: 'setExitExamAction',
+        resultKey: 'exitExamAction',
+        normalize: function (value) {
+          return value === 'home' ? 'home' : 'hide';
+        },
+        apply: applyExitExamAction,
+        announce: function (value) {
+          return value === 'home' ? '退出考试后将显示主界面' : '退出考试后将隐藏到托盘';
+        },
+        error: '退出考试行为设置失败，已恢复原设置'
+      },
+      raw
+    );
+  }
+
+  function changeBackupLimit(raw) {
+    persistPreference(
+      {
+        key: 'backupLimit',
+        busyKey: 'backupLimitBusy',
+        api: 'setBackupLimit',
+        resultKey: 'backupLimit',
+        normalize: function (value) {
+          var num = Number(value);
+          return num === 5 || num === 20 ? num : 10;
+        },
+        apply: applyBackupLimit,
+        announce: function (value) {
+          return '备份保留数量已调整为 ' + value + ' 份';
+        },
+        error: '备份保留数量设置失败，已恢复原设置'
+      },
+      raw
+    );
+  }
+
   function changeNotification(key, value) {
     if (!NOTIFICATION_CONTROLS[key]) {
       return;
@@ -1226,6 +1578,334 @@
     input.addEventListener('change', function () {
       handler(input.checked === true);
     });
+  }
+
+  /* =========================================================
+     搜索、备份与配置方案
+     ========================================================= */
+
+  function handleExamSearch() {
+    state.searchQuery = dom.examSearch ? dom.examSearch.value.trim() : '';
+    renderExams();
+  }
+
+  function clearExamSearch() {
+    if (dom.examSearch) {
+      dom.examSearch.value = '';
+      dom.examSearch.focus();
+    }
+    state.searchQuery = '';
+    renderExams();
+  }
+
+  function handleSettingsSearch() {
+    state.settingsQuery = dom.settingsSearch
+      ? dom.settingsSearch.value.trim().toLowerCase()
+      : '';
+    applySettingsSearch();
+  }
+
+  function applySettingsSearch() {
+    if (!dom.viewSettings) {
+      return;
+    }
+    var query = state.settingsQuery;
+    var groups = dom.viewSettings.querySelectorAll('.settings-group');
+    var visible = 0;
+
+    Array.prototype.forEach.call(groups, function (group) {
+      var cards = group.querySelectorAll('.setting-card');
+      var groupVisible = 0;
+      Array.prototype.forEach.call(cards, function (card) {
+        var match = !query || card.textContent.toLowerCase().indexOf(query) !== -1;
+        card.hidden = !match;
+        if (match) {
+          groupVisible += 1;
+        }
+      });
+      group.hidden = groupVisible === 0;
+      visible += groupVisible;
+    });
+
+    if (dom.settingsEmpty) {
+      dom.settingsEmpty.hidden = visible > 0;
+    }
+  }
+
+  function formatBackupTime(ms) {
+    var date = new Date(Number(ms));
+    if (!isFinite(date.getTime())) {
+      return '未知时间';
+    }
+    try {
+      return date.toLocaleString('zh-CN', { hour12: false });
+    } catch (err) {
+      return date.toISOString();
+    }
+  }
+
+  function formatBackupSize(bytes) {
+    var num = Number(bytes);
+    if (!isFinite(num) || num < 0) {
+      return '';
+    }
+    if (num >= 1024 * 1024) {
+      return (num / 1024 / 1024).toFixed(1) + ' MB';
+    }
+    if (num >= 1024) {
+      return Math.max(1, Math.round(num / 1024)) + ' KB';
+    }
+    return num + ' B';
+  }
+
+  function renderBackupList(list) {
+    state.backupList = Array.isArray(list) ? list : [];
+    if (!dom.backupList) {
+      return;
+    }
+    dom.backupList.replaceChildren();
+    var frag = document.createDocumentFragment();
+
+    state.backupList.forEach(function (item) {
+      var row = document.createElement('div');
+      row.className = 'backup-item';
+
+      var info = document.createElement('div');
+      info.className = 'backup-info';
+
+      var time = document.createElement('div');
+      time.className = 'backup-time';
+      time.textContent = formatBackupTime(item && item.mtime);
+
+      var size = document.createElement('div');
+      size.className = 'backup-size';
+      size.textContent = '数据文件 · ' + formatBackupSize(item && item.size);
+
+      info.appendChild(time);
+      info.appendChild(size);
+
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn btn-secondary btn-sm';
+      btn.textContent = '恢复';
+      btn.addEventListener('click', function () {
+        restoreBackupItem(item.name, btn);
+      });
+
+      row.appendChild(info);
+      row.appendChild(btn);
+      frag.appendChild(row);
+    });
+
+    dom.backupList.appendChild(frag);
+    dom.backupList.hidden = state.backupList.length === 0;
+    if (dom.backupEmpty) {
+      dom.backupEmpty.hidden = state.backupList.length > 0;
+    }
+  }
+
+  function loadBackupList() {
+    if (!api || typeof api.listBackups !== 'function') {
+      renderBackupList([]);
+      return Promise.resolve();
+    }
+    return Promise.resolve()
+      .then(function () {
+        return api.listBackups();
+      })
+      .then(function (list) {
+        renderBackupList(list);
+      })
+      .catch(function () {
+        renderBackupList([]);
+        toast('读取备份列表失败，请重试', 'error');
+      });
+  }
+
+  function openBackupModal() {
+    if (!dom.backupModal) {
+      return;
+    }
+    showModal(dom.backupModal, dom.btnBackupClose);
+    if (dom.backupList) {
+      dom.backupList.hidden = false;
+    }
+    if (dom.backupEmpty) {
+      dom.backupEmpty.hidden = true;
+    }
+    loadBackupList();
+  }
+
+  function closeBackupModal() {
+    if (state.backupRestoring) {
+      return;
+    }
+    hideModal(dom.backupModal);
+  }
+
+  function restoreBackupItem(name, btn) {
+    if (state.backupRestoring) {
+      return;
+    }
+    if (!api || typeof api.restoreBackup !== 'function') {
+      toast('操作失败，请重试', 'error');
+      return;
+    }
+
+    state.backupRestoring = true;
+    if (btn) {
+      btn.disabled = true;
+    }
+
+    Promise.resolve()
+      .then(function () {
+        return api.restoreBackup(name);
+      })
+      .then(function (res) {
+        if (res && res.cancelled) {
+          return;
+        }
+        if (res && res.ok === false) {
+          toast(pickError(res), 'error');
+          return;
+        }
+        state.backupRestoring = false;
+        closeBackupModal();
+        return refreshState().then(function () {
+          toast('已恢复备份', 'success');
+        });
+      })
+      .catch(function () {
+        toast('恢复备份失败，请重试', 'error');
+      })
+      .then(function () {
+        state.backupRestoring = false;
+        if (btn) {
+          btn.disabled = false;
+        }
+      });
+  }
+
+  function openResetModal() {
+    showModal(dom.resetModal, dom.btnResetCancel);
+  }
+
+  function closeResetModal() {
+    if (state.resetSubmitting) {
+      return;
+    }
+    hideModal(dom.resetModal);
+  }
+
+  function confirmResetSettings() {
+    if (state.resetSubmitting) {
+      return;
+    }
+    if (!api || typeof api.resetSettings !== 'function') {
+      toast('操作失败，请重试', 'error');
+      return;
+    }
+
+    state.resetSubmitting = true;
+    if (dom.btnResetOk) {
+      dom.btnResetOk.disabled = true;
+      dom.btnResetOk.textContent = '恢复中…';
+    }
+    if (dom.btnResetCancel) {
+      dom.btnResetCancel.disabled = true;
+    }
+
+    Promise.resolve()
+      .then(function () {
+        return api.resetSettings();
+      })
+      .then(function (res) {
+        if (res && res.ok === false) {
+          throw new Error(pickError(res));
+        }
+        return refreshState().then(function () {
+          hideModal(dom.resetModal);
+          toast('已恢复默认设置', 'success');
+        });
+      })
+      .catch(function () {
+        toast('恢复默认设置失败，请重试', 'error');
+      })
+      .then(function () {
+        state.resetSubmitting = false;
+        if (dom.btnResetOk) {
+          dom.btnResetOk.disabled = false;
+          dom.btnResetOk.textContent = '恢复默认';
+        }
+        if (dom.btnResetCancel) {
+          dom.btnResetCancel.disabled = false;
+        }
+      });
+  }
+
+  function handleExportProfile() {
+    if (state.profileBusy) {
+      return;
+    }
+    if (!api || typeof api.exportProfile !== 'function') {
+      toast('操作失败，请重试', 'error');
+      return;
+    }
+
+    state.profileBusy = true;
+    Promise.resolve()
+      .then(function () {
+        return api.exportProfile();
+      })
+      .then(function (res) {
+        if (res && res.cancelled) {
+          return;
+        }
+        if (res && res.ok) {
+          toast('已导出考试方案', 'info');
+          return;
+        }
+        toast(pickError(res), 'error');
+      })
+      .catch(function () {
+        toast('操作失败，请重试', 'error');
+      })
+      .then(function () {
+        state.profileBusy = false;
+      });
+  }
+
+  function handleImportProfile() {
+    if (state.profileBusy) {
+      return;
+    }
+    if (!api || typeof api.importProfile !== 'function') {
+      toast('操作失败，请重试', 'error');
+      return;
+    }
+
+    state.profileBusy = true;
+    Promise.resolve()
+      .then(function () {
+        return api.importProfile();
+      })
+      .then(function (res) {
+        if (res && res.cancelled) {
+          return;
+        }
+        if (res && res.ok) {
+          return refreshState().then(function () {
+            toast('已导入考试方案', 'success');
+          });
+        }
+        toast(pickError(res), 'error');
+      })
+      .catch(function () {
+        toast('操作失败，请重试', 'error');
+      })
+      .then(function () {
+        state.profileBusy = false;
+      });
   }
 
   /* =========================================================
@@ -1373,19 +2053,88 @@
     bindSegmented(dom.updateCheckSegmented, '[data-update-check-value]', function (btn) {
       changeUpdateCheckMode(btn.dataset.updateCheckValue);
     });
+    bindSegmented(dom.accentSegmented, '[data-accent-value]', function (btn) {
+      changeAccentColor(btn.dataset.accentValue);
+    });
+    bindSegmented(dom.exitSegmented, '[data-exit-value]', function (btn) {
+      changeExitExamAction(btn.dataset.exitValue);
+    });
+    bindSegmented(dom.backupLimitSegmented, '[data-backup-limit-value]', function (btn) {
+      changeBackupLimit(btn.dataset.backupLimitValue);
+    });
 
     bindSwitch(dom.toggleRememberWindow, changeRememberWindow);
     bindSwitch(dom.toggleStartMinimized, changeStartMinimized);
+    bindSwitch(dom.toggleStartMaximized, changeStartMaximized);
     bindSwitch(dom.toggleLaunchOnBoot, changeLaunchOnBoot);
+    bindSwitch(dom.toggleCompactMode, changeCompactMode);
+    bindSwitch(dom.toggleHighContrast, changeHighContrast);
+    bindSwitch(dom.toggleSkipExamConfirm, changeSkipExamConfirm);
+    bindSwitch(dom.toggleAutoDownloadUpdate, changeAutoDownloadUpdate);
+    bindSwitch(dom.toggleAutoBackup, changeAutoBackup);
     bindSwitch(dom.toggleNotifyHide, function (checked) {
       changeNotification('hideToTray', checked);
     });
     bindSwitch(dom.toggleNotifyExamExit, function (checked) {
       changeNotification('examExit', checked);
     });
+    bindSwitch(dom.toggleNotifySilent, function (checked) {
+      changeNotification('silent', checked);
+    });
+    bindSwitch(dom.toggleExamExitSound, function (checked) {
+      changeNotification('examExitSound', checked);
+    });
     bindSwitch(dom.toggleSoundUpdateDone, function (checked) {
       changeNotification('updateDoneSound', checked);
     });
+
+    if (dom.examSearch) {
+      dom.examSearch.addEventListener('input', handleExamSearch);
+    }
+    if (dom.btnClearExamSearch) {
+      dom.btnClearExamSearch.addEventListener('click', clearExamSearch);
+    }
+    if (dom.settingsSearch) {
+      dom.settingsSearch.addEventListener('input', handleSettingsSearch);
+    }
+
+    if (dom.btnOpenBackups) {
+      dom.btnOpenBackups.addEventListener('click', openBackupModal);
+    }
+    if (dom.btnBackupClose) {
+      dom.btnBackupClose.addEventListener('click', closeBackupModal);
+    }
+    if (dom.backupModal) {
+      dom.backupModal.addEventListener('click', function (event) {
+        var closer = closestElement(event.target, '[data-close]');
+        if (closer && closer.dataset.close === 'backup') {
+          closeBackupModal();
+        }
+      });
+    }
+    if (dom.btnExportProfile) {
+      dom.btnExportProfile.addEventListener('click', handleExportProfile);
+    }
+    if (dom.btnImportProfile) {
+      dom.btnImportProfile.addEventListener('click', handleImportProfile);
+    }
+    if (dom.btnResetSettings) {
+      dom.btnResetSettings.addEventListener('click', openResetModal);
+    }
+    if (dom.btnResetCancel) {
+      dom.btnResetCancel.addEventListener('click', closeResetModal);
+    }
+    if (dom.btnResetOk) {
+      dom.btnResetOk.addEventListener('click', confirmResetSettings);
+    }
+    if (dom.resetModal) {
+      dom.resetModal.addEventListener('click', function (event) {
+        var closer = closestElement(event.target, '[data-close]');
+        if (closer && closer.dataset.close === 'reset') {
+          closeResetModal();
+        }
+      });
+    }
 
     if (dom.btnCheckUpdate) {
       dom.btnCheckUpdate.addEventListener('click', handleCheckUpdate);
@@ -1475,7 +2224,7 @@
   }
 
   function handleDragStart(event) {
-    if (state.examSort !== 'custom') {
+    if (state.examSort !== 'custom' || state.searchQuery) {
       return;
     }
     var card = event.target && event.target.closest ? event.target.closest('.exam-card') : null;
@@ -1619,8 +2368,12 @@
       event.preventDefault();
       if (layer === dom.formModal) {
         closeForm();
-      } else {
+      } else if (layer === dom.confirmModal) {
         closeConfirm();
+      } else if (layer === dom.backupModal) {
+        closeBackupModal();
+      } else {
+        closeResetModal();
       }
       return;
     }
@@ -1658,6 +2411,12 @@
     }
     if (dom.confirmModal && !dom.confirmModal.hidden) {
       return dom.confirmModal;
+    }
+    if (dom.backupModal && !dom.backupModal.hidden) {
+      return dom.backupModal;
+    }
+    if (dom.resetModal && !dom.resetModal.hidden) {
+      return dom.resetModal;
     }
     return null;
   }

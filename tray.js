@@ -124,12 +124,23 @@ function createTray(handlers) {
     // 同一时间只保留一条通知，先关旧再发新
     closeNotification();
 
+    // 通知静音：保留气泡但禁用系统提示音
+    let silent = false;
+    try {
+      if (typeof callbacks.getNotifySilent === 'function') {
+        silent = Boolean(callbacks.getNotifySilent());
+      }
+    } catch (err) {
+      console.warn('[tray] 读取通知静音设置失败：', err && err.message ? err.message : err);
+    }
+
     let notification;
     try {
       notification = new Notification({
         title: APP_NAME,
         body: String(body || ''),
-        icon: ICON_PATH
+        icon: ICON_PATH,
+        silent
       });
     } catch (err) {
       console.warn('[tray] 创建通知失败：', err && err.message ? err.message : err);

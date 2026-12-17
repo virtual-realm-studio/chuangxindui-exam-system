@@ -87,7 +87,8 @@ function normalizeOptions(options) {
     setUpdateFlowActive: pick('setUpdateFlowActive'),
     notifyAvailable: pick('notifyAvailable'),
     playUpdateDoneSound: pick('playUpdateDoneSound'),
-    getUpdateCheckMode: pick('getUpdateCheckMode')
+    getUpdateCheckMode: pick('getUpdateCheckMode'),
+    autoDownload: pick('autoDownload')
   };
 }
 
@@ -663,6 +664,30 @@ async function runCheck(rawOptions) {
       console.warn('[updater] 发送更新通知失败：', errorMessage(err));
     }
     return { status: 'available', currentVersion, remoteVersion, notified: true };
+  }
+
+  // 自动检测模式 + 已开启自动下载：跳过确认框，直接进入下载流程
+  if (autoCheckMode === 'auto') {
+    let autoDownload = false;
+    try {
+      if (actions.autoDownload) {
+        autoDownload = Boolean(actions.autoDownload());
+      }
+    } catch (err) {
+      console.warn('[updater] 读取自动下载设置失败：', errorMessage(err));
+    }
+    if (autoDownload) {
+      downloadAndPromptInstall({
+        actions,
+        remoteVersion,
+        currentVersion,
+        config,
+        isDev
+      }).catch((err) => {
+        console.warn('[updater] 自动下载更新出现未预期异常：', errorMessage(err));
+      });
+      return { status: 'available', currentVersion, remoteVersion, downloading: true };
+    }
   }
 
   let choice = null;
