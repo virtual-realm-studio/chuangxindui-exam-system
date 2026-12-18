@@ -19,7 +19,17 @@
     theme: 'light',
     exams: [],
     view: 'home',
-    form: { mode: 'create', id: null, submitting: false },
+    form: {
+      mode: 'create',
+      id: null,
+      submitting: false,
+      patrolPolicy: 'inherit',
+      keyboardPolicy: 'inherit',
+      originalPatrol: null,
+      originalKeyboard: null,
+      checkingUrl: false,
+      urlCheckSeq: 0
+    },
     confirmId: null,
     confirmSubmitting: false,
     updateChecking: false,
@@ -65,6 +75,18 @@
     exitExamBusy: false,
     autoDownloadUpdate: false,
     autoDownloadUpdateBusy: false,
+    autoInstallOnQuit: false,
+    autoInstallOnQuitBusy: false,
+    patrolEnabled: true,
+    patrolBusy: false,
+    keyboardLockEnabled: true,
+    keyboardLockBusy: false,
+    filterGroup: '',
+    filterTag: '',
+    securityPending: null,
+    auditLoading: false,
+    auditList: [],
+    diagnosticsBusy: false,
     autoBackup: true,
     autoBackupBusy: false,
     backupLimit: 10,
@@ -77,7 +99,10 @@
     searchQuery: '',
     settingsQuery: '',
     importing: false,
+    importingBatch: false,
     exportingId: null,
+    favoriteBusyId: null,
+    shortcutId: null,
     backupLoading: false,
     backupRestoring: false,
     backupList: [],
@@ -129,6 +154,7 @@
     subscribeImportResult();
     subscribeUpdateAvailable();
     subscribeThemeAppearance();
+    subscribeRefreshState();
     refreshState();
   }
 
@@ -143,6 +169,9 @@
       'examGrid',
       'examCount',
       'examSortHint',
+      'filterGroup',
+      'filterTag',
+      'btnImportBatch',
       'examSearch',
       'btnClearExamSearch',
       'settingsSearch',
@@ -199,6 +228,9 @@
       'updateCheckNotify',
       'updateCheckManual',
       'toggleAutoDownloadUpdate',
+      'toggleAutoInstallOnQuit',
+      'togglePatrolEnabled',
+      'toggleKeyboardLockEnabled',
       'toggleAutoBackup',
       'backupLimitSegmented',
       'backupLimit5',
@@ -208,6 +240,8 @@
       'btnExportProfile',
       'btnImportProfile',
       'btnResetSettings',
+      'btnOpenAuditLogs',
+      'btnExportDiagnostics',
       'backupModal',
       'backupList',
       'backupEmpty',
@@ -215,6 +249,16 @@
       'resetModal',
       'btnResetCancel',
       'btnResetOk',
+      'securityModal',
+      'securityTitle',
+      'securityMessage',
+      'securityDetail',
+      'btnSecurityCancel',
+      'btnSecurityOk',
+      'auditModal',
+      'auditList',
+      'auditEmpty',
+      'btnAuditClose',
       'updateVersion',
       'updateResult',
       'btnCheckUpdate',
@@ -227,9 +271,23 @@
       'fieldName',
       'fieldUrl',
       'fieldIcon',
+      'fieldGroup',
+      'fieldTags',
+      'fieldNotes',
+      'fieldFavorite',
       'errorName',
       'errorUrl',
       'errorIcon',
+      'btnCheckUrl',
+      'urlCheckResult',
+      'patrolPolicySegmented',
+      'patrolPolicyInherit',
+      'patrolPolicyOn',
+      'patrolPolicyOff',
+      'keyboardPolicySegmented',
+      'keyboardPolicyInherit',
+      'keyboardPolicyOn',
+      'keyboardPolicyOff',
       'btnFormCancel',
       'btnFormSubmit',
       'confirmModal',
@@ -335,6 +393,24 @@
     }
   }
 
+  function subscribeRefreshState() {
+    if (!api || typeof api.onRefreshState !== 'function') {
+      return;
+    }
+
+    try {
+      var unsubscribe = api.onRefreshState(function () {
+        refreshState();
+      });
+
+      if (typeof unsubscribe === 'function') {
+        window.addEventListener('beforeunload', unsubscribe, { once: true });
+      }
+    } catch (err) {
+      /* 状态刷新订阅失败不影响主界面使用 */
+    }
+  }
+
   function subscribeImportResult() {
     if (!api || typeof api.onImportResult !== 'function') {
       return;
@@ -362,6 +438,29 @@
      数据
      ========================================================= */
 
+  function normalizeTags(raw) {
+    var source = [];
+    if (Array.isArray(raw)) {
+      source = raw;
+    } else if (typeof raw === 'string') {
+      source = raw.split(/[,，;；|]/);
+    }
+    var seen = Object.create(null);
+    var result = [];
+    for (var i = 0; i < source.length; i += 1) {
+      var tag = typeof source[i] === 'string' ? source[i].trim() : '';
+      if (!tag || seen[tag]) {
+        continue;
+      }
+      seen[tag] = true;
+      result.push(tag);
+      if (result.length >= 10) {
+        break;
+      }
+    }
+    return result;
+  }
+
   function normalizeExam(raw) {
     if (!raw || typeof raw !== 'object') {
       return null;
@@ -381,7 +480,13 @@
       url: typeof raw.url === 'string' ? raw.url : '',
       icon: typeof raw.icon === 'string' ? raw.icon.trim() : '',
       createdAt: createdAt,
-      builtin: raw.builtin === true || id === BUILTIN_ID
+      builtin: raw.builtin === true || id === BUILTIN_ID,
+      group: typeof raw.group === 'string' ? raw.group.trim() : '',
+      tags: normalizeTags(raw.tags),
+      favorite: raw.favorite === true,
+      notes: typeof raw.notes === 'string' ? raw.notes : '',
+      patrolEnabled: typeof raw.patrolEnabled === 'boolean' ? raw.patrolEnabled : null,
+      keyboardLockEnabled: typeof raw.keyboardLockEnabled === 'boolean' ? raw.keyboardLockEnabled : null
     };
   }
 
@@ -440,6 +545,9 @@
     applyUiScale(snapshot.uiScale);
     applyUpdateCheckMode(snapshot.updateCheckMode);
     applyAutoDownloadUpdate(snapshot.autoDownloadUpdate);
+    applyAutoInstallOnQuit(snapshot.autoInstallOnQuit);
+    applyPatrolEnabled(snapshot.patrolEnabled);
+    applyKeyboardLockEnabled(snapshot.keyboardLockEnabled);
     applyTrayAction(snapshot.trayAction);
     applyExamView(snapshot.examView);
     applyRememberWindow(snapshot.rememberWindow);
@@ -455,6 +563,7 @@
 
     state.exams = normalizeExams(snapshot.exams);
     applyExamSort(snapshot.examSort);
+    syncFilterOptions();
     renderExams();
 
     if (!state.bootstrapped) {
@@ -476,6 +585,87 @@
      渲染
      ========================================================= */
 
+  function syncFilterOptions() {
+    var groups = [];
+    var tags = [];
+    var groupSeen = Object.create(null);
+    var tagSeen = Object.create(null);
+
+    for (var i = 0; i < state.exams.length; i += 1) {
+      var exam = state.exams[i];
+      if (exam.builtin) {
+        continue;
+      }
+      if (exam.group && !groupSeen[exam.group]) {
+        groupSeen[exam.group] = true;
+        groups.push(exam.group);
+      }
+      for (var j = 0; j < exam.tags.length; j += 1) {
+        var tag = exam.tags[j];
+        if (tag && !tagSeen[tag]) {
+          tagSeen[tag] = true;
+          tags.push(tag);
+        }
+      }
+    }
+
+    groups.sort(function (a, b) {
+      return a.localeCompare(b, 'zh-CN');
+    });
+    tags.sort(function (a, b) {
+      return a.localeCompare(b, 'zh-CN');
+    });
+
+    if (state.filterGroup && !groupSeen[state.filterGroup]) {
+      state.filterGroup = '';
+    }
+    if (state.filterTag && !tagSeen[state.filterTag]) {
+      state.filterTag = '';
+    }
+
+    fillFilterSelect(dom.filterGroup, '全部分组', groups, state.filterGroup);
+    fillFilterSelect(dom.filterTag, '全部标签', tags, state.filterTag);
+  }
+
+  function fillFilterSelect(select, allLabel, values, current) {
+    if (!select) {
+      return;
+    }
+    select.replaceChildren();
+
+    var all = document.createElement('option');
+    all.value = '';
+    all.textContent = allLabel;
+    select.appendChild(all);
+
+    values.forEach(function (value) {
+      var option = document.createElement('option');
+      option.value = value;
+      option.textContent = value;
+      select.appendChild(option);
+    });
+
+    select.value = current && values.indexOf(current) !== -1 ? current : '';
+  }
+
+  function examMatchesFilters(exam, query) {
+    if (query) {
+      var matches =
+        exam.name.toLowerCase().indexOf(query) !== -1 ||
+        exam.url.toLowerCase().indexOf(query) !== -1;
+      if (!matches) {
+        return false;
+      }
+    }
+    if (state.filterGroup && exam.group !== state.filterGroup) {
+      return false;
+    }
+    if (state.filterTag && exam.tags.indexOf(state.filterTag) === -1) {
+      return false;
+    }
+    return true;
+  }
+
   function renderExams() {
     var frag = document.createDocumentFragment();
     var query = state.searchQuery ? state.searchQuery.toLowerCase() : '';
@@ -483,13 +673,8 @@
 
     for (var i = 0; i < state.exams.length; i += 1) {
       var exam = state.exams[i];
-      if (query) {
-        var matches =
-          exam.name.toLowerCase().indexOf(query) !== -1 ||
-          exam.url.toLowerCase().indexOf(query) !== -1;
-        if (!matches) {
-          continue;
-        }
+      if (!examMatchesFilters(exam, query)) {
+        continue;
       }
       visible.push(exam);
       frag.appendChild(createExamCard(exam));
@@ -506,8 +691,10 @@
       }
     }
 
+    var hasFilter = Boolean(query || state.filterGroup || state.filterTag);
+
     if (dom.examCount) {
-      dom.examCount.textContent = query
+      dom.examCount.textContent = hasFilter
         ? '显示 ' + visible.length + ' / ' + total + ' 个考试'
         : '共 ' + total + ' 个考试';
     }
@@ -517,22 +704,22 @@
     }
 
     if (dom.examSortHint) {
-      dom.examSortHint.hidden = !(state.examSort === 'custom' && custom > 1 && !query);
+      dom.examSortHint.hidden = !(state.examSort === 'custom' && custom > 1 && !hasFilter);
     }
 
     if (dom.examGrid) {
       dom.examGrid.classList.toggle('is-list', state.examView === 'list');
     }
 
-    var showEmpty = query ? visible.length === 0 : custom === 0;
+    var showEmpty = hasFilter ? visible.length === 0 : custom === 0;
     if (dom.emptyState) {
       dom.emptyState.hidden = !showEmpty;
     }
 
     if (dom.emptyTitle && dom.emptyDesc) {
-      if (query && visible.length === 0) {
+      if (hasFilter && visible.length === 0) {
         dom.emptyTitle.textContent = '没有匹配的考试';
-        dom.emptyDesc.textContent = '换个关键词试试，或清空搜索框。';
+        dom.emptyDesc.textContent = '请调整搜索关键词、分组或标签筛选后重试。';
       } else if (total === 0) {
         dom.emptyTitle.textContent = '暂时没有考试数据';
         dom.emptyDesc.textContent = '请点击「新建考试」添加，或稍后重新打开应用。';
@@ -548,9 +735,13 @@
     card.className = exam.builtin ? 'exam-card is-builtin' : 'exam-card';
     card.dataset.id = exam.id;
 
-    if (!exam.builtin && state.examSort === 'custom' && !state.searchQuery) {
+    var hasFilter = Boolean(state.searchQuery || state.filterGroup || state.filterTag);
+    if (!exam.builtin && state.examSort === 'custom' && !hasFilter) {
       card.draggable = true;
       card.classList.add('is-draggable');
+    }
+    if (exam.favorite) {
+      card.classList.add('is-favorite');
     }
 
     var main = document.createElement('div');
@@ -587,17 +778,67 @@
     }
     text.appendChild(url);
 
+    if (exam.group || exam.tags.length > 0) {
+      var tagsBox = document.createElement('div');
+      tagsBox.className = 'exam-tags';
+
+      if (exam.group) {
+        var groupChip = document.createElement('span');
+        groupChip.className = 'tag-chip is-group';
+        groupChip.textContent = exam.group;
+        groupChip.title = '分组：' + exam.group;
+        tagsBox.appendChild(groupChip);
+      }
+
+      exam.tags.forEach(function (tag) {
+        var chip = document.createElement('span');
+        chip.className = 'tag-chip';
+        chip.textContent = tag;
+        chip.title = '标签：' + tag;
+        tagsBox.appendChild(chip);
+      });
+
+      text.appendChild(tagsBox);
+    }
+
+    if (exam.notes) {
+      var note = document.createElement('p');
+      note.className = 'exam-note';
+      note.textContent = '考前须知：' + exam.notes;
+      note.title = exam.notes;
+      text.appendChild(note);
+    }
+
     main.appendChild(text);
 
     if (!exam.builtin) {
       var actions = document.createElement('div');
       actions.className = 'card-actions';
 
+      var favoriteBtn = createIconButton(
+        (exam.favorite ? '取消收藏 ' : '收藏置顶 ') + exam.name,
+        exam.favorite ? '取消收藏' : '收藏并置顶',
+        'favorite',
+        iconStar(exam.favorite)
+      );
+      favoriteBtn.setAttribute('aria-pressed', exam.favorite ? 'true' : 'false');
+      if (exam.favorite) {
+        favoriteBtn.classList.add('is-favorite');
+      }
+
+      var shortcutBtn = createIconButton(
+        '创建桌面快捷方式 ' + exam.name,
+        '创建桌面快捷方式',
+        'shortcut',
+        iconShortcut()
+      );
       var exportBtn = createIconButton('导出 ' + exam.name, '导出', 'export', iconDownload());
       var editBtn = createIconButton('编辑 ' + exam.name, '编辑', 'edit', iconPencil());
       var deleteBtn = createIconButton('删除 ' + exam.name, '删除', 'delete', iconTrash());
       deleteBtn.classList.add('is-danger');
 
+      actions.appendChild(favoriteBtn);
+      actions.appendChild(shortcutBtn);
       actions.appendChild(exportBtn);
       actions.appendChild(editBtn);
       actions.appendChild(deleteBtn);
@@ -717,7 +958,15 @@
       dom.fatalText.textContent = '无法连接应用主进程，请重新启动应用后重试。';
     }
 
-    [dom.btnCreateExam, dom.btnImportExam, dom.btnAbout, dom.btnCheckUpdate].forEach(function (btn) {
+    [
+      dom.btnCreateExam,
+      dom.btnImportExam,
+      dom.btnImportBatch,
+      dom.btnOpenAuditLogs,
+      dom.btnExportDiagnostics,
+      dom.btnAbout,
+      dom.btnCheckUpdate
+    ].forEach(function (btn) {
       if (btn) {
         btn.disabled = true;
       }
@@ -806,6 +1055,23 @@
     addPath(svg, 'M12 15.4V5');
     addPath(svg, 'M7.6 9.4L12 5l4.4 4.4');
     addPath(svg, 'M4.8 19.4h14.4');
+    return svg;
+  }
+
+  function iconStar(filled) {
+    var svg = createSvg();
+    addPath(svg, 'M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z');
+    if (filled) {
+      svg.setAttribute('fill', 'currentColor');
+    }
+    return svg;
+  }
+
+  function iconShortcut() {
+    var svg = createSvg();
+    addPath(svg, 'M13.4 4.6h6v6');
+    addPath(svg, 'M19.4 4.6l-8 8');
+    addPath(svg, 'M10 6.4H6.2a1.6 1.6 0 0 0-1.6 1.6v9.8a1.6 1.6 0 0 0 1.6 1.6H16a1.6 1.6 0 0 0 1.6-1.6V14');
     return svg;
   }
 
@@ -1035,6 +1301,27 @@
     state.autoDownloadUpdate = value === true;
     if (dom.toggleAutoDownloadUpdate) {
       dom.toggleAutoDownloadUpdate.checked = state.autoDownloadUpdate;
+    }
+  }
+
+  function applyAutoInstallOnQuit(value) {
+    state.autoInstallOnQuit = value === true;
+    if (dom.toggleAutoInstallOnQuit) {
+      dom.toggleAutoInstallOnQuit.checked = state.autoInstallOnQuit;
+    }
+  }
+
+  function applyPatrolEnabled(value) {
+    state.patrolEnabled = value !== false;
+    if (dom.togglePatrolEnabled) {
+      dom.togglePatrolEnabled.checked = state.patrolEnabled;
+    }
+  }
+
+  function applyKeyboardLockEnabled(value) {
+    state.keyboardLockEnabled = value !== false;
+    if (dom.toggleKeyboardLockEnabled) {
+      dom.toggleKeyboardLockEnabled.checked = state.keyboardLockEnabled;
     }
   }
 
@@ -1485,6 +1772,62 @@
     );
   }
 
+  function changeAutoInstallOnQuit(value) {
+    changeBooleanPreference(
+      {
+        key: 'autoInstallOnQuit',
+        busyKey: 'autoInstallOnQuitBusy',
+        api: 'setAutoInstallOnQuit',
+        resultKey: 'autoInstallOnQuit',
+        apply: applyAutoInstallOnQuit,
+        on: '已开启退出应用时自动安装已下载更新',
+        off: '已关闭退出应用时自动安装更新',
+        error: '退出时自动安装设置失败，已恢复原设置'
+      },
+      value
+    );
+  }
+
+  function changePatrolEnabled(value) {
+    persistPreference(
+      {
+        key: 'patrolEnabled',
+        busyKey: 'patrolBusy',
+        api: 'setPatrolEnabled',
+        resultKey: 'patrolEnabled',
+        normalize: function (raw) {
+          return raw !== false;
+        },
+        apply: applyPatrolEnabled,
+        announce: function (next) {
+          return next ? '已开启全局全屏置顶巡检' : '已关闭全局全屏置顶巡检，请确保已开启共享屏幕等监考措施';
+        },
+        error: '全屏置顶巡检设置失败，已恢复原设置'
+      },
+      value
+    );
+  }
+
+  function changeKeyboardLockEnabled(value) {
+    persistPreference(
+      {
+        key: 'keyboardLockEnabled',
+        busyKey: 'keyboardLockBusy',
+        api: 'setKeyboardLockEnabled',
+        resultKey: 'keyboardLockEnabled',
+        normalize: function (raw) {
+          return raw !== false;
+        },
+        apply: applyKeyboardLockEnabled,
+        announce: function (next) {
+          return next ? '已开启全局键盘锁定' : '已关闭全局键盘锁定，请确保已开启共享屏幕等监考措施';
+        },
+        error: '键盘锁定设置失败，已恢复原设置'
+      },
+      value
+    );
+  }
+
   function changeAutoBackup(value) {
     changeBooleanPreference(
       {
@@ -1612,6 +1955,573 @@
     input.addEventListener('change', function () {
       handler(input.checked === true);
     });
+  }
+
+  /* =========================================================
+     防作弊设置提醒与单场策略
+     ========================================================= */
+
+  var SECURITY_WARNING_DETAIL =
+    '严禁作弊！严禁任何形式的作弊行为。关闭或修改防作弊保护会降低考试环境的防护能力，请务必确保已开启共享屏幕、现场监考等保障措施，并仅用于确有必要的场景。';
+
+  function openSecurityModal(options) {
+    var config = options && typeof options === 'object' ? options : {};
+    state.securityPending = config;
+
+    if (dom.securityTitle) {
+      dom.securityTitle.textContent = config.title || '防作弊设置提醒';
+    }
+    if (dom.securityMessage) {
+      dom.securityMessage.textContent = config.message || '确认修改防作弊设置？';
+    }
+    if (dom.securityDetail) {
+      dom.securityDetail.textContent = config.detail || SECURITY_WARNING_DETAIL;
+    }
+    if (dom.btnSecurityOk) {
+      dom.btnSecurityOk.disabled = false;
+      dom.btnSecurityOk.textContent = '确认修改';
+    }
+
+    showModal(dom.securityModal, dom.btnSecurityCancel);
+  }
+
+  function closeSecurityModal(confirmed) {
+    var pending = state.securityPending;
+    state.securityPending = null;
+    hideModal(dom.securityModal);
+
+    if (confirmed && pending && typeof pending.onConfirm === 'function') {
+      pending.onConfirm();
+    } else if (!confirmed && pending && typeof pending.onCancel === 'function') {
+      pending.onCancel();
+    }
+  }
+
+  function confirmSecurityModal() {
+    if (!state.securityPending) {
+      hideModal(dom.securityModal);
+      return;
+    }
+    closeSecurityModal(true);
+  }
+
+  function changeSecurityGlobal(kind, next) {
+    var isPatrol = kind === 'patrol';
+    var current = isPatrol ? state.patrolEnabled : state.keyboardLockEnabled;
+    var target = next === true;
+    if (target === current) {
+      return;
+    }
+
+    var label = isPatrol ? '全屏置顶巡检' : '键盘锁定';
+    openSecurityModal({
+      message: '确认' + (target ? '开启' : '关闭') + '全局「' + label + '」？',
+      onConfirm: function () {
+        if (isPatrol) {
+          changePatrolEnabled(target);
+        } else {
+          changeKeyboardLockEnabled(target);
+        }
+      }
+    });
+  }
+
+  var POLICY_VALUE_LABELS = {
+    inherit: '跟随全局',
+    on: '开启',
+    off: '关闭'
+  };
+
+  function policyToValue(policy) {
+    if (policy === 'on') {
+      return true;
+    }
+    if (policy === 'off') {
+      return false;
+    }
+    return null;
+  }
+
+  function policyFromValue(value) {
+    if (value === true) {
+      return 'on';
+    }
+    if (value === false) {
+      return 'off';
+    }
+    return 'inherit';
+  }
+
+  function updateFormPolicyUI() {
+    setSegmentedActive(
+      [dom.patrolPolicyInherit, dom.patrolPolicyOn, dom.patrolPolicyOff],
+      'policyValue',
+      state.form.patrolPolicy
+    );
+    setSegmentedActive(
+      [dom.keyboardPolicyInherit, dom.keyboardPolicyOn, dom.keyboardPolicyOff],
+      'policyValue',
+      state.form.keyboardPolicy
+    );
+  }
+
+  function requestFormPolicyChange(kind, next) {
+    if (next !== 'inherit' && next !== 'on' && next !== 'off') {
+      return;
+    }
+    var key = kind === 'patrol' ? 'patrolPolicy' : 'keyboardPolicy';
+    if (state.form[key] === next) {
+      return;
+    }
+
+    var label = kind === 'patrol' ? '全屏置顶巡检' : '键盘锁定';
+    var action = POLICY_VALUE_LABELS[next];
+    openSecurityModal({
+      message: '确认将本场考试的「' + label + '」设置为「' + action + '」？',
+      onConfirm: function () {
+        state.form[key] = next;
+        updateFormPolicyUI();
+        announce('本场考试' + label + '已设置为' + action);
+      }
+    });
+  }
+
+  /* =========================================================
+     连通性检测、批量导入与筛选
+     ========================================================= */
+
+  function setUrlCheckResult(message, kind) {
+    if (!dom.urlCheckResult) {
+      return;
+    }
+    if (!message) {
+      dom.urlCheckResult.textContent = '';
+      dom.urlCheckResult.hidden = true;
+      delete dom.urlCheckResult.dataset.kind;
+      return;
+    }
+    dom.urlCheckResult.textContent = message;
+    dom.urlCheckResult.dataset.kind = kind || 'error';
+    dom.urlCheckResult.hidden = false;
+  }
+
+  function applyCheckUrlBusy() {
+    if (!dom.btnCheckUrl) {
+      return;
+    }
+    var busy = state.form.checkingUrl;
+    dom.btnCheckUrl.disabled = busy || state.form.submitting;
+    dom.btnCheckUrl.textContent = busy ? '检测中…' : '检测连通性';
+  }
+
+  function handleCheckUrl() {
+    if (state.form.checkingUrl) {
+      return;
+    }
+    var raw = dom.fieldUrl ? dom.fieldUrl.value.trim() : '';
+    var error = checkHttpUrl(raw, true);
+    if (error) {
+      setFieldError(dom.fieldUrl, dom.errorUrl, error);
+      setUrlCheckResult(error, 'error');
+      if (dom.fieldUrl) {
+        dom.fieldUrl.focus();
+      }
+      return;
+    }
+    if (!api || typeof api.checkUrl !== 'function') {
+      setUrlCheckResult('操作失败，请重试', 'error');
+      return;
+    }
+
+    clearFieldError(dom.fieldUrl);
+    var seq = state.form.urlCheckSeq + 1;
+    state.form.urlCheckSeq = seq;
+    state.form.checkingUrl = true;
+    applyCheckUrlBusy();
+    setUrlCheckResult('正在检测网址连通性…', 'info');
+
+    Promise.resolve()
+      .then(function () {
+        return api.checkUrl(raw);
+      })
+      .then(function (res) {
+        if (seq !== state.form.urlCheckSeq) {
+          return;
+        }
+        if (res && res.ok) {
+          setUrlCheckResult(res.message || '网址可访问', 'success');
+        } else {
+          var message = res && (res.message || res.error);
+          setUrlCheckResult(message || '无法访问该网址，请检查网址与网络连接', 'error');
+        }
+      })
+      .catch(function () {
+        if (seq !== state.form.urlCheckSeq) {
+          return;
+        }
+        setUrlCheckResult('检测连通性失败，请稍后重试', 'error');
+      })
+      .then(function () {
+        if (seq !== state.form.urlCheckSeq) {
+          return;
+        }
+        state.form.checkingUrl = false;
+        applyCheckUrlBusy();
+      });
+  }
+
+  function handleImportBatch() {
+    if (state.importingBatch) {
+      return;
+    }
+    if (!api || typeof api.importExamsCsv !== 'function') {
+      toast('操作失败，请重试', 'error');
+      return;
+    }
+
+    state.importingBatch = true;
+    var label = dom.btnImportBatch ? dom.btnImportBatch.querySelector('span') : null;
+    if (dom.btnImportBatch) {
+      dom.btnImportBatch.disabled = true;
+    }
+    if (label) {
+      label.textContent = '正在导入…';
+    }
+
+    Promise.resolve()
+      .then(function () {
+        return api.importExamsCsv();
+      })
+      .then(function (res) {
+        if (res && res.cancelled) {
+          return;
+        }
+        if (res && res.ok) {
+          var imported = Number(res.imported) || 0;
+          var skipped = Number(res.skipped) || 0;
+          var message = '已批量导入 ' + imported + ' 个考试';
+          if (skipped > 0) {
+            message += '，跳过 ' + skipped + ' 条';
+          }
+          return refreshState().then(function () {
+            toast(message, 'success');
+            announce(message);
+          });
+        }
+        toast(pickError(res), 'error');
+      })
+      .catch(function () {
+        toast('批量导入失败，请重试', 'error');
+      })
+      .then(function () {
+        state.importingBatch = false;
+        if (dom.btnImportBatch) {
+          dom.btnImportBatch.disabled = false;
+        }
+        if (label) {
+          label.textContent = '批量导入';
+        }
+      });
+  }
+
+  function handleFilterChange() {
+    state.filterGroup = dom.filterGroup ? dom.filterGroup.value : '';
+    state.filterTag = dom.filterTag ? dom.filterTag.value : '';
+    renderExams();
+  }
+
+  /* =========================================================
+     收藏、快捷方式、操作日志与诊断
+     ========================================================= */
+
+  function findExamById(id) {
+    for (var i = 0; i < state.exams.length; i += 1) {
+      if (state.exams[i].id === id) {
+        return state.exams[i];
+      }
+    }
+    return null;
+  }
+
+  function handleToggleFavorite(id, btn) {
+    if (state.favoriteBusyId) {
+      return;
+    }
+    var exam = findExamById(id);
+    if (!exam || exam.builtin) {
+      return;
+    }
+    if (!api || typeof api.setExamFavorite !== 'function') {
+      toast('操作失败，请重试', 'error');
+      return;
+    }
+
+    var next = !exam.favorite;
+    state.favoriteBusyId = id;
+    if (btn) {
+      btn.disabled = true;
+    }
+
+    Promise.resolve()
+      .then(function () {
+        return api.setExamFavorite(id, next);
+      })
+      .then(function (res) {
+        if (res && res.ok) {
+          return refreshState().then(function () {
+            var message = next ? '已收藏并置顶' : '已取消收藏';
+            toast(message, 'success');
+            announce(message);
+          });
+        }
+        toast(pickError(res), 'error');
+        if (btn) {
+          btn.disabled = false;
+        }
+      })
+      .catch(function () {
+        toast('收藏设置失败，请重试', 'error');
+        if (btn) {
+          btn.disabled = false;
+        }
+      })
+      .then(function () {
+        state.favoriteBusyId = null;
+      });
+  }
+
+  function handleCreateShortcut(id, btn) {
+    if (state.shortcutId) {
+      return;
+    }
+    if (!api || typeof api.createExamShortcut !== 'function') {
+      toast('操作失败，请重试', 'error');
+      return;
+    }
+
+    state.shortcutId = id;
+    if (btn) {
+      btn.disabled = true;
+    }
+
+    Promise.resolve()
+      .then(function () {
+        return api.createExamShortcut(id);
+      })
+      .then(function (res) {
+        if (res && res.ok) {
+          toast('已创建桌面快捷方式', 'success');
+          announce('已创建桌面快捷方式');
+          return;
+        }
+        toast(pickError(res), 'error');
+      })
+      .catch(function () {
+        toast('创建桌面快捷方式失败，请重试', 'error');
+      })
+      .then(function () {
+        state.shortcutId = null;
+        if (btn) {
+          btn.disabled = false;
+        }
+      });
+  }
+
+  var AUDIT_EVENT_LABELS = {
+    'app-start': '启动应用',
+    'exam-start': '进入考试',
+    'exam-exit': '退出考试',
+    'exam-crash': '考试页面异常',
+    'exam-crash-recovered': '自动恢复考试页面',
+    'exam-load-failed': '页面加载失败',
+    'exam-reload-retry': '重试加载',
+    'exam-create': '新建考试',
+    'exam-update': '编辑考试',
+    'exam-delete': '删除考试',
+    'exam-favorite': '收藏考试',
+    'exam-unfavorite': '取消收藏',
+    'exam-export': '导出考试',
+    'exam-import': '导入考试',
+    'exam-bulk-import': '批量导入考试',
+    'exam-shortcut': '创建桌面快捷方式',
+    'profile-export': '导出方案',
+    'profile-import': '导入方案',
+    'settings-reset': '恢复默认设置',
+    'backup-restore': '恢复备份',
+    'url-check': '检测网址连通性',
+    'security-global-change': '修改全局防作弊设置',
+    'security-exam-change': '修改单场防作弊策略',
+    'update-check': '检测更新',
+    'update-auto-install-on-quit': '退出时自动安装更新',
+    'diagnostics-export': '导出诊断信息'
+  };
+
+  function auditEventLabel(event) {
+    if (typeof event !== 'string' || !event) {
+      return '未知操作';
+    }
+    return AUDIT_EVENT_LABELS[event] || event;
+  }
+
+  function formatAuditTime(ms) {
+    var value = Number(ms);
+    if (!isFinite(value) || value <= 0) {
+      return '未知时间';
+    }
+    var date = new Date(value);
+    if (!isFinite(date.getTime())) {
+      return '未知时间';
+    }
+    try {
+      return date.toLocaleString('zh-CN', { hour12: false });
+    } catch (err) {
+      return date.toISOString();
+    }
+  }
+
+  function formatAuditDetail(detail) {
+    if (!detail || typeof detail !== 'object') {
+      return '';
+    }
+    var keys = Object.keys(detail);
+    if (!keys.length) {
+      return '';
+    }
+    try {
+      return JSON.stringify(detail);
+    } catch (err) {
+      return '';
+    }
+  }
+
+  function renderAuditList(list) {
+    state.auditList = Array.isArray(list) ? list : [];
+    if (!dom.auditList) {
+      return;
+    }
+    dom.auditList.replaceChildren();
+    var frag = document.createDocumentFragment();
+
+    state.auditList.forEach(function (entry) {
+      if (!entry || typeof entry !== 'object') {
+        return;
+      }
+      var item = document.createElement('div');
+      item.className = 'audit-item';
+
+      var head = document.createElement('div');
+      head.className = 'audit-head';
+
+      var event = document.createElement('span');
+      event.className = 'audit-event';
+      event.textContent = auditEventLabel(entry.event);
+
+      var time = document.createElement('span');
+      time.className = 'audit-time';
+      time.textContent = formatAuditTime(entry.time);
+
+      head.appendChild(event);
+      head.appendChild(time);
+      item.appendChild(head);
+
+      var detailText = formatAuditDetail(entry.detail);
+      if (detailText) {
+        var detail = document.createElement('div');
+        detail.className = 'audit-detail';
+        detail.textContent = detailText;
+        item.appendChild(detail);
+      }
+
+      frag.appendChild(item);
+    });
+
+    dom.auditList.appendChild(frag);
+    dom.auditList.hidden = state.auditList.length === 0;
+    if (dom.auditEmpty) {
+      dom.auditEmpty.hidden = state.auditList.length > 0;
+    }
+  }
+
+  function openAuditModal() {
+    if (!dom.auditModal) {
+      return;
+    }
+    showModal(dom.auditModal, dom.btnAuditClose);
+    if (dom.auditList) {
+      dom.auditList.replaceChildren();
+      dom.auditList.hidden = false;
+    }
+    if (dom.auditEmpty) {
+      dom.auditEmpty.hidden = true;
+    }
+    if (!api || typeof api.listAuditLogs !== 'function') {
+      renderAuditList([]);
+      return;
+    }
+
+    state.auditLoading = true;
+    Promise.resolve()
+      .then(function () {
+        return api.listAuditLogs(200);
+      })
+      .then(function (list) {
+        if (dom.auditModal && !dom.auditModal.hidden) {
+          renderAuditList(list);
+        }
+      })
+      .catch(function () {
+        if (dom.auditModal && !dom.auditModal.hidden) {
+          renderAuditList([]);
+          toast('读取操作日志失败，请重试', 'error');
+        }
+      })
+      .then(function () {
+        state.auditLoading = false;
+      });
+  }
+
+  function closeAuditModal() {
+    hideModal(dom.auditModal);
+  }
+
+  function handleExportDiagnostics() {
+    if (state.diagnosticsBusy) {
+      return;
+    }
+    if (!api || typeof api.exportDiagnostics !== 'function') {
+      toast('操作失败，请重试', 'error');
+      return;
+    }
+
+    state.diagnosticsBusy = true;
+    if (dom.btnExportDiagnostics) {
+      dom.btnExportDiagnostics.disabled = true;
+    }
+
+    Promise.resolve()
+      .then(function () {
+        return api.exportDiagnostics();
+      })
+      .then(function (res) {
+        if (res && res.cancelled) {
+          return;
+        }
+        if (res && res.ok) {
+          toast('已导出诊断信息', 'success');
+          announce('已导出诊断信息');
+          return;
+        }
+        toast(pickError(res), 'error');
+      })
+      .catch(function () {
+        toast('导出诊断信息失败，请重试', 'error');
+      })
+      .then(function () {
+        state.diagnosticsBusy = false;
+        if (dom.btnExportDiagnostics) {
+          dom.btnExportDiagnostics.disabled = false;
+        }
+      });
   }
 
   /* =========================================================
@@ -2043,6 +2953,18 @@
       dom.btnImportExam.addEventListener('click', handleImport);
     }
 
+    if (dom.btnImportBatch) {
+      dom.btnImportBatch.addEventListener('click', handleImportBatch);
+    }
+
+    if (dom.filterGroup) {
+      dom.filterGroup.addEventListener('change', handleFilterChange);
+    }
+
+    if (dom.filterTag) {
+      dom.filterTag.addEventListener('change', handleFilterChange);
+    }
+
     if (dom.examGrid) {
       dom.examGrid.addEventListener('click', handleGridClick);
       dom.examGrid.addEventListener('dragstart', handleDragStart);
@@ -2105,6 +3027,19 @@
     bindSwitch(dom.toggleHighContrast, changeHighContrast);
     bindSwitch(dom.toggleSkipExamConfirm, changeSkipExamConfirm);
     bindSwitch(dom.toggleAutoDownloadUpdate, changeAutoDownloadUpdate);
+    bindSwitch(dom.toggleAutoInstallOnQuit, changeAutoInstallOnQuit);
+    bindSwitch(dom.togglePatrolEnabled, function (checked) {
+      if (dom.togglePatrolEnabled) {
+        dom.togglePatrolEnabled.checked = state.patrolEnabled;
+      }
+      changeSecurityGlobal('patrol', checked);
+    });
+    bindSwitch(dom.toggleKeyboardLockEnabled, function (checked) {
+      if (dom.toggleKeyboardLockEnabled) {
+        dom.toggleKeyboardLockEnabled.checked = state.keyboardLockEnabled;
+      }
+      changeSecurityGlobal('keyboard', checked);
+    });
     bindSwitch(dom.toggleAutoBackup, changeAutoBackup);
     bindSwitch(dom.toggleNotifyHide, function (checked) {
       changeNotification('hideToTray', checked);
@@ -2152,6 +3087,39 @@
     if (dom.btnImportProfile) {
       dom.btnImportProfile.addEventListener('click', handleImportProfile);
     }
+    if (dom.btnOpenAuditLogs) {
+      dom.btnOpenAuditLogs.addEventListener('click', openAuditModal);
+    }
+    if (dom.btnAuditClose) {
+      dom.btnAuditClose.addEventListener('click', closeAuditModal);
+    }
+    if (dom.auditModal) {
+      dom.auditModal.addEventListener('click', function (event) {
+        var closer = closestElement(event.target, '[data-close]');
+        if (closer && closer.dataset.close === 'audit') {
+          closeAuditModal();
+        }
+      });
+    }
+    if (dom.btnExportDiagnostics) {
+      dom.btnExportDiagnostics.addEventListener('click', handleExportDiagnostics);
+    }
+    if (dom.btnSecurityCancel) {
+      dom.btnSecurityCancel.addEventListener('click', function () {
+        closeSecurityModal(false);
+      });
+    }
+    if (dom.btnSecurityOk) {
+      dom.btnSecurityOk.addEventListener('click', confirmSecurityModal);
+    }
+    if (dom.securityModal) {
+      dom.securityModal.addEventListener('click', function (event) {
+        var closer = closestElement(event.target, '[data-close]');
+        if (closer && closer.dataset.close === 'security') {
+          closeSecurityModal(false);
+        }
+      });
+    }
     if (dom.btnResetSettings) {
       dom.btnResetSettings.addEventListener('click', openResetModal);
     }
@@ -2181,6 +3149,17 @@
     if (dom.examForm) {
       dom.examForm.addEventListener('submit', handleFormSubmit);
     }
+
+    if (dom.btnCheckUrl) {
+      dom.btnCheckUrl.addEventListener('click', handleCheckUrl);
+    }
+
+    bindSegmented(dom.patrolPolicySegmented, '[data-policy-value]', function (btn) {
+      requestFormPolicyChange('patrol', btn.dataset.policyValue);
+    });
+    bindSegmented(dom.keyboardPolicySegmented, '[data-policy-value]', function (btn) {
+      requestFormPolicyChange('keyboard', btn.dataset.policyValue);
+    });
 
     if (dom.btnFormCancel) {
       dom.btnFormCancel.addEventListener('click', closeForm);
@@ -2218,6 +3197,9 @@
       }
       input.addEventListener('input', function () {
         clearFieldError(input);
+        if (input === dom.fieldUrl) {
+          setUrlCheckResult('');
+        }
       });
     });
   }
@@ -2244,6 +3226,10 @@
       openConfirmDelete(id);
     } else if (action === 'export') {
       handleExport(id);
+    } else if (action === 'favorite') {
+      handleToggleFavorite(id, btn);
+    } else if (action === 'shortcut') {
+      handleCreateShortcut(id, btn);
     }
   }
 
@@ -2257,8 +3243,12 @@
     });
   }
 
+  function dragBlockedByFilter() {
+    return Boolean(state.searchQuery || state.filterGroup || state.filterTag);
+  }
+
   function handleDragStart(event) {
-    if (state.examSort !== 'custom' || state.searchQuery) {
+    if (state.examSort !== 'custom' || dragBlockedByFilter()) {
       return;
     }
     var card = event.target && event.target.closest ? event.target.closest('.exam-card') : null;
@@ -2279,7 +3269,7 @@
   }
 
   function handleDragOver(event) {
-    if (!state.draggingId || state.examSort !== 'custom') {
+    if (!state.draggingId || state.examSort !== 'custom' || dragBlockedByFilter()) {
       return;
     }
     var card = closestElement(event.target, '.exam-card');
@@ -2334,7 +3324,7 @@
   }
 
   function handleDrop(event) {
-    if (!state.draggingId || state.examSort !== 'custom') {
+    if (!state.draggingId || state.examSort !== 'custom' || dragBlockedByFilter()) {
       return;
     }
     var card = closestElement(event.target, '.exam-card');
@@ -2400,7 +3390,11 @@
 
     if (event.key === 'Escape') {
       event.preventDefault();
-      if (layer === dom.formModal) {
+      if (layer === dom.securityModal) {
+        closeSecurityModal(false);
+      } else if (layer === dom.auditModal) {
+        closeAuditModal();
+      } else if (layer === dom.formModal) {
         closeForm();
       } else if (layer === dom.confirmModal) {
         closeConfirm();
@@ -2440,6 +3434,12 @@
   }
 
   function activeModal() {
+    if (dom.securityModal && !dom.securityModal.hidden) {
+      return dom.securityModal;
+    }
+    if (dom.auditModal && !dom.auditModal.hidden) {
+      return dom.auditModal;
+    }
     if (dom.formModal && !dom.formModal.hidden) {
       return dom.formModal;
     }
@@ -2665,6 +3665,27 @@
     dom.fieldName.value = exam ? exam.name : '';
     dom.fieldUrl.value = exam ? exam.url : '';
     dom.fieldIcon.value = exam && exam.icon ? exam.icon : '';
+    if (dom.fieldGroup) {
+      dom.fieldGroup.value = exam ? exam.group : '';
+    }
+    if (dom.fieldTags) {
+      dom.fieldTags.value = exam && exam.tags.length ? exam.tags.join(', ') : '';
+    }
+    if (dom.fieldNotes) {
+      dom.fieldNotes.value = exam ? exam.notes : '';
+    }
+    if (dom.fieldFavorite) {
+      dom.fieldFavorite.checked = Boolean(exam && exam.favorite);
+    }
+
+    state.form.patrolPolicy = policyFromValue(exam ? exam.patrolEnabled : null);
+    state.form.keyboardPolicy = policyFromValue(exam ? exam.keyboardLockEnabled : null);
+    state.form.originalPatrol = exam ? exam.patrolEnabled : null;
+    state.form.originalKeyboard = exam ? exam.keyboardLockEnabled : null;
+    state.form.urlCheckSeq += 1;
+    state.form.checkingUrl = false;
+    updateFormPolicyUI();
+    setUrlCheckResult('');
 
     resetFormErrors();
     setFormSubmitting(false);
@@ -2691,6 +3712,12 @@
     hideModal(dom.formModal);
     state.form.id = null;
     state.form.mode = 'create';
+    state.form.urlCheckSeq += 1;
+    state.form.checkingUrl = false;
+    if (dom.btnCheckUrl) {
+      dom.btnCheckUrl.disabled = false;
+      dom.btnCheckUrl.textContent = '检测连通性';
+    }
   }
 
   function setFormSubmitting(flag) {
@@ -2704,11 +3731,34 @@
       dom.btnFormCancel.disabled = flag;
     }
 
-    [dom.fieldName, dom.fieldUrl, dom.fieldIcon].forEach(function (input) {
+    [
+      dom.fieldName,
+      dom.fieldUrl,
+      dom.fieldIcon,
+      dom.fieldGroup,
+      dom.fieldTags,
+      dom.fieldNotes,
+      dom.fieldFavorite
+    ].forEach(function (input) {
       if (input) {
         input.disabled = flag;
       }
     });
+
+    [
+      dom.patrolPolicyInherit,
+      dom.patrolPolicyOn,
+      dom.patrolPolicyOff,
+      dom.keyboardPolicyInherit,
+      dom.keyboardPolicyOn,
+      dom.keyboardPolicyOff
+    ].forEach(function (btn) {
+      if (btn) {
+        btn.disabled = flag;
+      }
+    });
+
+    applyCheckUrlBusy();
 
     var closers = dom.formModal ? dom.formModal.querySelectorAll('[data-close]') : [];
     Array.prototype.forEach.call(closers, function (node) {
@@ -2816,6 +3866,32 @@
     return '';
   }
 
+  function parseTagsInput(raw) {
+    var text = typeof raw === 'string' ? raw : '';
+    var parts = text.split(/[,，;；|]/);
+    var seen = Object.create(null);
+    var result = [];
+
+    for (var i = 0; i < parts.length; i += 1) {
+      var tag = parts[i].trim();
+      if (!tag) {
+        continue;
+      }
+      if (tag.length > 20) {
+        tag = tag.slice(0, 20);
+      }
+      if (seen[tag]) {
+        continue;
+      }
+      seen[tag] = true;
+      result.push(tag);
+      if (result.length >= 10) {
+        break;
+      }
+    }
+    return result;
+  }
+
   function handleFormSubmit(event) {
     if (event) {
       event.preventDefault();
@@ -2828,7 +3904,11 @@
     var values = {
       name: dom.fieldName.value.trim(),
       url: dom.fieldUrl.value.trim(),
-      icon: dom.fieldIcon.value.trim()
+      icon: dom.fieldIcon.value.trim(),
+      group: dom.fieldGroup ? dom.fieldGroup.value.trim() : '',
+      tags: parseTagsInput(dom.fieldTags ? dom.fieldTags.value : ''),
+      favorite: dom.fieldFavorite ? dom.fieldFavorite.checked === true : false,
+      notes: dom.fieldNotes ? dom.fieldNotes.value.trim() : ''
     };
 
     var errors = validateForm(values);
@@ -2857,6 +3937,20 @@
 
     var isEdit = state.form.mode === 'edit' && !!state.form.id;
     var id = state.form.id;
+    var patrolValue = policyToValue(state.form.patrolPolicy);
+    var keyboardValue = policyToValue(state.form.keyboardPolicy);
+
+    if (!isEdit) {
+      values.patrolEnabled = patrolValue;
+      values.keyboardLockEnabled = keyboardValue;
+    } else {
+      if (patrolValue !== state.form.originalPatrol) {
+        values.patrolEnabled = patrolValue;
+      }
+      if (keyboardValue !== state.form.originalKeyboard) {
+        values.keyboardLockEnabled = keyboardValue;
+      }
+    }
 
     setFormSubmitting(true);
 

@@ -13,12 +13,14 @@ const {
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const { spawnSync } = require('child_process');
 const store = require('./store');
 const { createExamWindow } = require('./exam-window');
 const { createTray } = require('./tray');
 const { scheduleUpdateCheck, checkForUpdatesNow } = require('./updater');
 const updateWindow = require('./update-window');
+const { checkUrlReachable } = require('./net-diagnostics');
 
 // 默认移除远程调试端口，除非显式允许（考试环境禁止调试）
 const ALLOW_REMOTE_DEBUG_ENV = 'EXAM_ALLOW_REMOTE_DEBUG';
@@ -56,6 +58,14 @@ const EXAM_FILE_FILTER = [{ name: '创新队考试配置文件', extensions: ['c
 const PROFILE_FILE_EXT = '.cxdprofile';
 const PROFILE_FILE_MAX_BYTES = 1024 * 1024;
 const PROFILE_FILE_FILTER = [{ name: '创新队考试配置方案', extensions: ['cxdprofile'] }];
+
+// 批量导入考试 CSV
+const CSV_FILE_EXT = '.csv';
+const CSV_FILE_MAX_BYTES = 1024 * 1024;
+const CSV_FILE_FILTER = [{ name: '考试批量导入 CSV', extensions: ['csv'] }];
+
+// 诊断信息导出
+const DIAG_FILE_FILTER = [{ name: '诊断信息文本', extensions: ['txt'] }];
 const IMPORT_EXAM_BLOCKED_BODY = '考试进行中，无法导入考试配置';
 
 const WINDOW_BACKGROUNDS = {
@@ -267,6 +277,7 @@ if (E2E_MODE && process.env.EXAM_DATA_DIR) {
 
 let homeWindow = null;
 let examWindow = null;
+let currentExam = null;
 let appTray = null;
 let isQuitting = false;
 let updateFlowActive = false;
@@ -683,6 +694,11 @@ function showErrorDialog(message, detail) {
 function onExamClosed() {
   examWindow = null;
 
+  if (currentExam) {
+    store.recordAudit('exam-exit', { examId: currentExam.id, examName: currentExam.name });
+    currentExam = null;
+  }
+
   if (appTray) {
     appTray.setExamMode(false);
   }
@@ -718,7 +734,8 @@ function onExamClosed() {
   }
 }
 
-async function startExam(id) {
+async function startExam(id, options) {
+  const opts = options && typeof options === 'object' ? options : {};
   const exam = store.listExams().find((item) => item.id === id);
   if (!exam) {
     return { ok: false, error: '考试不存在' };
@@ -733,22 +750,32 @@ async function startExam(id) {
     return { ok: false, error: '更新进行中，请稍后再试' };
   }
 
-  if (!store.getSkipExamConfirm()) {
-    const parent = getHomeWindow();
+  const skipConfirm = opts.skipConfirm === true || store.getSkipExamConfirm();
+  const notes = typeof exam.notes === 'string' ? exam.notes.trim() : '';
+  const policy = store.resolveExamPolicy(exam);
+
+  if (!skipConfirm) {
+    const homeWin = getHomeWindow();
+    const parent = homeWin && homeWin.isVisible() ? homeWin : null;
     const exitHint = store.getExitExamAction() === 'home'
       ? '退出考试不会关闭应用，将返回主界面。'
       : '退出考试不会关闭应用，而是隐藏到系统托盘，可通过托盘图标重新打开。';
-    const options = {
+    const detailLines = [
+      '考试期间将全屏：',
+      policy.patrolEnabled ? '· 已启用全屏置顶巡检' : '· 已关闭全屏置顶巡检（请确保已开启共享屏幕等监考措施）',
+      policy.keyboardLockEnabled ? '· 已启用键盘锁定' : '· 已关闭键盘锁定',
+      '· 按 Alt+F4 退出考试',
+      '· 按 F11 切换全屏 / 退出全屏'
+    ];
+    if (notes) {
+      detailLines.push('', '考前须知：', notes);
+    }
+    detailLines.push('', exitHint);
+    const dialogOptions = {
       type: 'info',
       title: '进入考试',
       message: `即将进入考试「${exam.name}」`,
-      detail: [
-        '考试期间将全屏并启用键盘锁定：',
-        '· 按 Alt+F4 退出考试',
-        '· 按 F11 切换全屏 / 退出全屏',
-        '',
-        exitHint
-      ].join('\n'),
+      detail: detailLines.join('\n'),
       buttons: ['进入考试', '取消'],
       defaultId: 0,
       cancelId: 1,
@@ -757,12 +784,35 @@ async function startExam(id) {
 
     let choice;
     try {
-      choice = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options);
+      choice = parent ? await dialog.showMessageBox(parent, dialogOptions) : await dialog.showMessageBox(dialogOptions);
     } catch (err) {
       return { ok: false, error: '无法进入考试' };
     }
 
     if (!choice || choice.response !== 0) {
+      return { ok: false, cancelled: true };
+    }
+  } else if (notes) {
+    // 即使开启「跳过进入考试确认弹窗」，有考前须知时仍先展示须知
+    const homeWin = getHomeWindow();
+    const parent = homeWin && homeWin.isVisible() ? homeWin : null;
+    const noticeOptions = {
+      type: 'info',
+      title: '考前须知',
+      message: `进入「${exam.name}」前请阅读考前须知`,
+      detail: notes,
+      buttons: ['进入考试', '取消'],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true
+    };
+    let notice;
+    try {
+      notice = parent ? await dialog.showMessageBox(parent, noticeOptions) : await dialog.showMessageBox(noticeOptions);
+    } catch (err) {
+      return { ok: false, error: '无法进入考试' };
+    }
+    if (!notice || notice.response !== 0) {
       return { ok: false, cancelled: true };
     }
   }
@@ -787,13 +837,33 @@ async function startExam(id) {
       home.hide();
     }
 
-    const win = createExamWindow(exam);
+    const win = createExamWindow(exam, {
+      patrolEnabled: policy.patrolEnabled,
+      keyboardLockEnabled: policy.keyboardLockEnabled,
+      isQuitting: () => isQuitting,
+      onEvent: (event, detail) => {
+        store.recordAudit(event, {
+          examId: exam.id,
+          examName: exam.name,
+          ...(detail || {})
+        });
+      }
+    });
     examWindow = win;
+    currentExam = exam;
     win.on('closed', onExamClosed);
 
     if (appTray) {
       appTray.setExamMode(true);
     }
+
+    store.recordAudit('exam-start', {
+      examId: exam.id,
+      examName: exam.name,
+      patrolEnabled: policy.patrolEnabled,
+      keyboardLockEnabled: policy.keyboardLockEnabled,
+      source: opts.from === 'cli' ? 'cli' : skipConfirm ? 'skip-confirm' : 'dialog'
+    });
 
     // 记录最近使用时间，供「最近使用」排序；内置考试固定置顶无需记录
     if (!exam.builtin) {
@@ -892,8 +962,10 @@ function buildUpdateOptions() {
     setUpdateFlowActive,
     getUpdateCheckMode: () => store.getUpdateCheckMode(),
     autoDownload: () => store.getAutoDownloadUpdate(),
+    autoInstallOnQuit: () => store.getAutoInstallOnQuit(),
     notifyAvailable: notifyUpdateAvailable,
-    playUpdateDoneSound
+    playUpdateDoneSound,
+    recordAudit: (event, detail) => store.recordAudit(event, detail)
   };
 }
 
@@ -953,6 +1025,7 @@ async function exportExamConfig(id) {
     return { ok: false, error: '保存文件失败，请检查磁盘或安全软件后重试' };
   }
 
+  store.recordAudit('exam-export', { examId: id, examName: built.payload.exam.name });
   return { ok: true, path: file };
 }
 
@@ -1074,6 +1147,7 @@ async function importExamFromFile(filePath) {
 
   const status = result.mode === 'overwrite' ? 'updated' : 'imported';
   const name = exam.name;
+  store.recordAudit('exam-import', { name, url: exam.url, mode: result.mode });
 
   sendToHome('home:import-result', { status, name });
   showHomeWindow();
@@ -1156,6 +1230,7 @@ async function exportProfileConfig() {
     return { ok: false, error: '保存文件失败，请检查磁盘或安全软件后重试' };
   }
 
+  store.recordAudit('profile-export', { examCount: built.payload.exams.length });
   return { ok: true, path: file };
 }
 
@@ -1239,6 +1314,7 @@ async function importProfileConfig() {
     return { ok: false, error: result && result.error ? result.error : '无法导入考试配置方案' };
   }
 
+  store.recordAudit('profile-import', { source: 'ui', examCount: result.examCount });
   applyRuntimeSettings();
   scheduleAutoUpdateCheck();
   return { ok: true, examCount: result.examCount };
@@ -1275,6 +1351,7 @@ async function restoreBackupWithConfirm(name) {
     return { ok: false, error: result && result.error ? result.error : '无法恢复备份' };
   }
 
+  store.recordAudit('backup-restore', { name });
   applyRuntimeSettings();
   scheduleAutoUpdateCheck();
   return { ok: true };
@@ -1283,9 +1360,360 @@ async function restoreBackupWithConfirm(name) {
 function resetAppSettings() {
   const result = store.resetSettings();
   if (result && result.ok) {
+    store.recordAudit('settings-reset', { source: 'ui' });
     applyRuntimeSettings();
     scheduleAutoUpdateCheck();
   }
+  return result;
+}
+
+/* =========================================================
+   批量导入、快捷方式、连通性检测、审计与诊断
+   ========================================================= */
+
+// 批量导入考试 CSV
+async function importExamsCsvDialog() {
+  const parent = getHomeWindow();
+  const options = {
+    title: '批量导入考试',
+    filters: CSV_FILE_FILTER,
+    properties: ['openFile']
+  };
+
+  let choice;
+  try {
+    choice = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options);
+  } catch (err) {
+    console.warn('[main] 打开批量导入对话框失败：', err && err.message ? err.message : err);
+    return { ok: false, error: '无法打开批量导入对话框' };
+  }
+
+  if (!choice || choice.canceled || !choice.filePaths || !choice.filePaths.length) {
+    return { cancelled: true };
+  }
+
+  const filePath = choice.filePaths[0];
+  let stat;
+  try {
+    stat = fs.statSync(filePath);
+  } catch (err) {
+    return { ok: false, error: '无法读取 CSV 文件，请确认文件存在' };
+  }
+  if (!stat.isFile()) {
+    return { ok: false, error: '无法读取 CSV 文件，请确认文件存在' };
+  }
+  if (stat.size > CSV_FILE_MAX_BYTES) {
+    return { ok: false, error: 'CSV 文件超过 1 MB，无法批量导入' };
+  }
+
+  let text;
+  try {
+    text = fs.readFileSync(filePath, 'utf8');
+  } catch (err) {
+    return { ok: false, error: '无法读取 CSV 文件，请检查权限后重试' };
+  }
+
+  const parsed = store.parseExamCsv(text);
+  if (!parsed.ok) {
+    return { ok: false, error: parsed.error };
+  }
+  if (!parsed.rows.length) {
+    const firstError = parsed.errors.length ? parsed.errors[0].message : 'CSV 中没有有效的考试数据';
+    showErrorDialog('无法批量导入考试', firstError);
+    return { ok: false, error: firstError };
+  }
+
+  const skippedPreview = parsed.errors
+    .slice(0, 5)
+    .map((item) => `第 ${item.line} 行：${item.message}`);
+  const confirmOptions = {
+    type: 'info',
+    title: '批量导入考试',
+    message: `是否批量导入 ${parsed.rows.length} 个考试？`,
+    detail: [
+      `可导入：${parsed.rows.length} 个`,
+      `格式错误：${parsed.errors.length} 条`,
+      skippedPreview.length ? `\n${skippedPreview.join('\n')}` : ''
+    ].filter(Boolean).join('\n'),
+    buttons: ['导入', '取消'],
+    defaultId: 0,
+    cancelId: 1,
+    noLink: true
+  };
+
+  let confirm;
+  try {
+    confirm = parent
+      ? await dialog.showMessageBox(parent, confirmOptions)
+      : await dialog.showMessageBox(confirmOptions);
+  } catch (err) {
+    return { ok: false, error: '无法批量导入考试' };
+  }
+  if (!confirm || confirm.response !== 0) {
+    return { cancelled: true };
+  }
+
+  const result = store.importExamsBulk(parsed.rows);
+  if (!result || !result.ok) {
+    const error = result && result.error ? result.error : '批量导入考试失败';
+    showErrorDialog('无法批量导入考试', error);
+    return { ok: false, error };
+  }
+
+  const skippedCount = parsed.errors.length + result.skipped.length;
+  store.recordAudit('exam-bulk-import', {
+    file: path.basename(filePath),
+    imported: result.imported,
+    skipped: skippedCount
+  });
+  return { ok: true, imported: result.imported, skipped: skippedCount };
+}
+
+// 为单场考试创建桌面快捷方式（Windows .lnk）
+function createExamShortcut(id) {
+  const exam = store.getExam(id);
+  if (!exam) {
+    return { ok: false, error: '考试不存在' };
+  }
+  if (process.platform !== 'win32') {
+    return { ok: false, error: '仅 Windows 支持创建桌面快捷方式' };
+  }
+  if (typeof shell.writeShortcutLink !== 'function') {
+    return { ok: false, error: '当前环境不支持创建快捷方式' };
+  }
+
+  const isDev = isDefaultAppLaunch();
+  const desktopDir =
+    E2E_MODE && process.env.EXAM_SHORTCUT_DIR
+      ? process.env.EXAM_SHORTCUT_DIR
+      : app.getPath('desktop');
+  const fileName = `${sanitizeFileName(APP_NAME + '-' + exam.name)}.lnk`;
+  const shortcutPath = path.join(desktopDir, fileName);
+  const args = isDev
+    ? `"${app.getAppPath()}" --exam "${exam.id}"`
+    : `--exam "${exam.id}"`;
+
+  try {
+    fs.mkdirSync(desktopDir, { recursive: true });
+    const operation = fs.existsSync(shortcutPath) ? 'replace' : 'create';
+    const ok = shell.writeShortcutLink(shortcutPath, operation, {
+      target: process.execPath,
+      args,
+      cwd: isDev ? app.getAppPath() : path.dirname(process.execPath),
+      description: `创新队考试系统 - ${exam.name}`,
+      icon: ICON_FILE,
+      iconIndex: 0,
+      appUserModelId: APP_USER_MODEL_ID
+    });
+    if (!ok) {
+      return { ok: false, error: '创建桌面快捷方式失败，请检查桌面写入权限后重试' };
+    }
+  } catch (err) {
+    console.warn('[main] 创建桌面快捷方式失败：', err && err.message ? err.message : err);
+    return { ok: false, error: '创建桌面快捷方式失败，请检查桌面写入权限后重试' };
+  }
+
+  store.recordAudit('exam-shortcut', { examId: exam.id, examName: exam.name });
+  return { ok: true, path: shortcutPath };
+}
+
+// 检测考试网址连通性
+async function checkUrlForForm(rawUrl) {
+  const result = await checkUrlReachable(rawUrl);
+  store.recordAudit('url-check', {
+    url: typeof rawUrl === 'string' ? rawUrl.trim() : '',
+    ok: Boolean(result && result.ok),
+    kind: result && result.kind ? result.kind : 'ok',
+    status: result && result.status ? result.status : 0
+  });
+  return result;
+}
+
+// 导出诊断信息：运行环境 + 设置摘要 + 考试摘要 + 最近审计日志
+async function exportDiagnosticsFile() {
+  const parent = getHomeWindow();
+  const now = new Date();
+  const pad = (num) => String(num).padStart(2, '0');
+  const stamp = [
+    now.getFullYear(),
+    pad(now.getMonth() + 1),
+    pad(now.getDate()),
+    '-',
+    pad(now.getHours()),
+    pad(now.getMinutes()),
+    pad(now.getSeconds())
+  ].join('');
+  const defaultPath = path.join(app.getPath('documents'), `创新队诊断信息-${stamp}.txt`);
+  const options = {
+    title: '导出诊断信息',
+    defaultPath,
+    filters: DIAG_FILE_FILTER,
+    properties: ['createDirectory', 'showOverwriteConfirmation']
+  };
+
+  let choice;
+  try {
+    choice = parent ? await dialog.showSaveDialog(parent, options) : await dialog.showSaveDialog(options);
+  } catch (err) {
+    return { ok: false, error: '保存文件失败，请检查磁盘或安全软件后重试' };
+  }
+  if (!choice || choice.canceled || !choice.filePath) {
+    return { cancelled: true };
+  }
+  const file = choice.filePath.toLowerCase().endsWith('.txt')
+    ? choice.filePath
+    : `${choice.filePath}.txt`;
+
+  const state = store.getState();
+  const settingsSummary = {
+    theme: state.theme,
+    closeBehavior: state.closeBehavior,
+    uiScale: state.uiScale,
+    updateCheckMode: state.updateCheckMode,
+    autoDownloadUpdate: state.autoDownloadUpdate,
+    autoInstallOnQuit: state.autoInstallOnQuit,
+    notifications: state.notifications,
+    trayAction: state.trayAction,
+    launchOnBoot: state.launchOnBoot,
+    startMinimized: state.startMinimized,
+    startMaximized: state.startMaximized,
+    rememberWindow: state.rememberWindow,
+    examSort: state.examSort,
+    examView: state.examView,
+    accentColor: state.accentColor,
+    compactMode: state.compactMode,
+    highContrast: state.highContrast,
+    skipExamConfirm: state.skipExamConfirm,
+    exitExamAction: state.exitExamAction,
+    autoBackup: state.autoBackup,
+    backupLimit: state.backupLimit,
+    patrolEnabled: state.patrolEnabled,
+    keyboardLockEnabled: state.keyboardLockEnabled
+  };
+  const examsSummary = state.exams.map((exam) => ({
+    name: exam.name,
+    url: exam.url,
+    builtin: Boolean(exam.builtin),
+    group: exam.group || '',
+    tags: Array.isArray(exam.tags) ? exam.tags : [],
+    favorite: exam.favorite === true,
+    hasNotes: Boolean(exam.notes),
+    patrolEnabled: typeof exam.patrolEnabled === 'boolean' ? exam.patrolEnabled : null,
+    keyboardLockEnabled: typeof exam.keyboardLockEnabled === 'boolean' ? exam.keyboardLockEnabled : null
+  }));
+  const logs = store.listAuditLogs(200);
+
+  const lines = [
+    '创新队考试系统诊断信息',
+    `导出时间：${now.toLocaleString('zh-CN', { hour12: false })}`,
+    `应用版本：v${app.getVersion()}`,
+    `Electron：${process.versions.electron}`,
+    `Chromium：${process.versions.chrome}`,
+    `Node.js：${process.versions.node}`,
+    `操作系统：${process.platform} ${process.arch} ${os.release()}`,
+    `数据目录：${app.getPath('userData')}`,
+    '',
+    '【个性化与防作弊设置】',
+    JSON.stringify(settingsSummary, null, 2),
+    '',
+    '【考试列表】',
+    JSON.stringify(examsSummary, null, 2),
+    '',
+    `【最近操作日志（${logs.length} 条）】`,
+    ...logs.map((entry) => {
+      const time = entry.time ? new Date(entry.time).toLocaleString('zh-CN', { hour12: false }) : '-';
+      return `[${time}] ${entry.event} ${JSON.stringify(entry.detail || {})}`;
+    })
+  ];
+
+  try {
+    fs.writeFileSync(file, lines.join('\n'), 'utf8');
+  } catch (err) {
+    return { ok: false, error: '保存文件失败，请检查磁盘或安全软件后重试' };
+  }
+
+  store.recordAudit('diagnostics-export', { path: path.basename(file) });
+  return { ok: true, path: file };
+}
+
+// 命令行/静默导入配置方案（不弹确认框）
+function importProfileFileSilent(filePath) {
+  if (!filePath || typeof filePath !== 'string') {
+    return { ok: false, error: '无法读取配置文件，请确认文件存在' };
+  }
+  let stat;
+  try {
+    stat = fs.statSync(filePath);
+  } catch (err) {
+    return { ok: false, error: '无法读取配置文件，请确认文件存在' };
+  }
+  if (!stat.isFile()) return { ok: false, error: '无法读取配置文件，请确认文件存在' };
+  if (stat.size > PROFILE_FILE_MAX_BYTES) return { ok: false, error: '配置方案文件超过 1 MB，无法导入' };
+
+  let text;
+  try {
+    text = fs.readFileSync(filePath, 'utf8');
+  } catch (err) {
+    return { ok: false, error: '无法读取配置文件，请检查权限后重试' };
+  }
+  const parsed = store.parseProfileFile(text);
+  if (!parsed.ok) return { ok: false, error: parsed.error };
+
+  const result = store.importProfile(parsed);
+  if (!result || !result.ok) {
+    return { ok: false, error: result && result.error ? result.error : '无法导入配置方案' };
+  }
+  store.recordAudit('profile-import', { source: 'cli', examCount: result.examCount });
+  return { ok: true, examCount: result.examCount };
+}
+
+function findExamByTarget(target) {
+  const value = typeof target === 'string' ? target.trim() : '';
+  if (!value) return null;
+  const exams = store.listExams();
+  const exact = exams.find((exam) => exam.id === value);
+  if (exact) return exact;
+  const lower = value.toLowerCase();
+  return exams.find((exam) => exam.name === value) ||
+    exams.find((exam) => exam.name.toLowerCase() === lower) ||
+    null;
+}
+
+async function startExamByTarget(target, options) {
+  const exam = findExamByTarget(target);
+  if (!exam) {
+    return { ok: false, error: '未找到指定考试：' + String(target || '') };
+  }
+  return startExam(exam.id, options);
+}
+
+// 解析命令行参数：--exam <名称或 ID>、--profile <方案文件>、--reset-settings
+function parseCliOptions(argv) {
+  const args = Array.isArray(argv) ? argv : [];
+  const result = { exam: '', profile: '', resetSettings: false };
+
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = typeof args[i] === 'string' ? args[i] : '';
+    if (!arg) continue;
+    if (arg === '--reset-settings') {
+      result.resetSettings = true;
+    } else if (arg === '--exam') {
+      if (typeof args[i + 1] === 'string' && args[i + 1]) {
+        result.exam = args[i + 1];
+        i += 1;
+      }
+    } else if (arg.startsWith('--exam=')) {
+      result.exam = arg.slice('--exam='.length);
+    } else if (arg === '--profile') {
+      if (typeof args[i + 1] === 'string' && args[i + 1]) {
+        result.profile = args[i + 1];
+        i += 1;
+      }
+    } else if (arg.startsWith('--profile=')) {
+      result.profile = arg.slice('--profile='.length);
+    }
+  }
+
   return result;
 }
 
@@ -1312,6 +1740,8 @@ function extractExamFile(argv) {
 
 // 待导入的配置文件：来自启动参数或第二实例
 let pendingExamFile = extractExamFile(process.argv.slice(1));
+// 命令行参数：--exam / --profile / --reset-settings
+const initialCliOptions = parseCliOptions(process.argv.slice(1));
 
 // 主界面可见后执行待导入文件，避免对话框挂在隐藏窗口上
 function flushPendingExamFile() {
@@ -1509,13 +1939,93 @@ function applyLaunchOnBoot(enabled) {
 function registerIpcHandlers() {
   handleHome('home:get-state', () => store.getState());
 
-  handleHome('home:create-exam', (_event, payload) => store.addExam(payload));
+  handleHome('home:create-exam', (_event, payload) => {
+    const result = store.addExam(payload);
+    if (result && result.ok) {
+      store.recordAudit('exam-create', {
+        name: payload && payload.name ? String(payload.name).trim() : ''
+      });
+    }
+    return result;
+  });
 
-  handleHome('home:update-exam', (_event, id, payload) => store.updateExam(id, payload));
+  handleHome('home:update-exam', (_event, id, payload) => {
+    const result = store.updateExam(id, payload);
+    if (result && result.ok) {
+      const exam = result.exam || {};
+      store.recordAudit('exam-update', {
+        examId: id,
+        examName: exam.name || '',
+        patrolEnabled: typeof exam.patrolEnabled === 'boolean' ? exam.patrolEnabled : null,
+        keyboardLockEnabled: typeof exam.keyboardLockEnabled === 'boolean' ? exam.keyboardLockEnabled : null
+      });
+      const policyKeys = ['patrolEnabled', 'keyboardLockEnabled'].filter(
+        (key) => payload && typeof payload === 'object' && payload[key] !== undefined
+      );
+      if (policyKeys.length) {
+        store.recordAudit('security-exam-change', {
+          examId: id,
+          examName: exam.name || '',
+          patrolEnabled: typeof exam.patrolEnabled === 'boolean' ? exam.patrolEnabled : null,
+          keyboardLockEnabled: typeof exam.keyboardLockEnabled === 'boolean' ? exam.keyboardLockEnabled : null
+        });
+      }
+    }
+    return result;
+  });
 
-  handleHome('home:delete-exam', (_event, id) => store.removeExam(id));
+  handleHome('home:delete-exam', (_event, id) => {
+    const exam = store.getExam(id);
+    const result = store.removeExam(id);
+    if (result && result.ok) {
+      store.recordAudit('exam-delete', { examId: id, examName: exam ? exam.name : '' });
+    }
+    return result;
+  });
 
   handleHome('home:start-exam', (_event, id) => startExam(id));
+
+  handleHome('home:set-exam-favorite', (_event, id, value) => {
+    const result = store.setExamFavorite(id, value);
+    if (result && result.ok) {
+      store.recordAudit(value ? 'exam-favorite' : 'exam-unfavorite', {
+        examId: id,
+        examName: result.exam ? result.exam.name : ''
+      });
+    }
+    return result;
+  });
+
+  handleHome('home:set-patrol-enabled', (_event, value) => {
+    const result = store.setPatrolEnabled(value);
+    if (result && result.ok) {
+      store.recordAudit('security-global-change', { key: 'patrolEnabled', value: result.patrolEnabled });
+    }
+    return result;
+  });
+
+  handleHome('home:set-keyboard-lock-enabled', (_event, value) => {
+    const result = store.setKeyboardLockEnabled(value);
+    if (result && result.ok) {
+      store.recordAudit('security-global-change', {
+        key: 'keyboardLockEnabled',
+        value: result.keyboardLockEnabled
+      });
+    }
+    return result;
+  });
+
+  handleHome('home:set-auto-install-on-quit', (_event, value) => store.setAutoInstallOnQuit(value));
+
+  handleHome('home:check-url', (_event, url) => checkUrlForForm(url));
+
+  handleHome('home:import-exams-csv', () => importExamsCsvDialog());
+
+  handleHome('home:create-exam-shortcut', (_event, id) => createExamShortcut(id));
+
+  handleHome('home:list-audit-logs', (_event, limit) => store.listAuditLogs(limit));
+
+  handleHome('home:export-diagnostics', () => exportDiagnosticsFile());
 
   handleHome('home:set-theme', (_event, theme) => {
     const result = store.setTheme(theme);
@@ -1598,7 +2108,14 @@ function registerIpcHandlers() {
 
   handleHome(
     'home:check-updates',
-    () => checkForUpdatesNow(buildUpdateOptions()),
+    async () => {
+      const result = await checkForUpdatesNow(buildUpdateOptions());
+      store.recordAudit('update-check', {
+        status: result && result.status ? result.status : 'unknown',
+        remoteVersion: result && result.remoteVersion ? result.remoteVersion : ''
+      });
+      return result;
+    },
     () => ({ status: 'error', message: '无效请求' })
   );
 
@@ -1655,7 +2172,9 @@ app.on('activate', () => {
 
 // 第二实例：考试中聚焦考试窗口，更新中聚焦进度窗口，否则显示主界面并导入附带文件
 function handleSecondInstance(_event, argv) {
-  const file = extractExamFile(Array.isArray(argv) ? argv.slice(1) : []);
+  const args = Array.isArray(argv) ? argv.slice(1) : [];
+  const file = extractExamFile(args);
+  const cli = parseCliOptions(args);
 
   if (getExamWindow()) {
     if (appTray) {
@@ -1668,6 +2187,59 @@ function handleSecondInstance(_event, argv) {
     updateWindow.focusWindow();
     return;
   }
+
+  if (cli.exam) {
+    // 桌面快捷方式/命令行 --exam：直接进入指定考试
+    if (cli.resetSettings) {
+      store.resetSettings();
+      store.recordAudit('settings-reset', { source: 'cli' });
+    }
+    if (cli.profile) {
+      importProfileFileSilent(cli.profile);
+    }
+    if (cli.resetSettings || cli.profile) {
+      applyRuntimeSettings();
+      scheduleAutoUpdateCheck();
+    }
+    startExamByTarget(cli.exam, { skipConfirm: true, from: 'cli' }).then((result) => {
+      if (!result || !result.ok) {
+        showHomeWindow();
+        if (result && result.error) {
+          showErrorDialog('无法进入考试', result.error);
+        }
+      }
+    }).catch((err) => {
+      console.warn('[main] 第二实例进入考试失败：', err && err.message ? err.message : err);
+      showHomeWindow();
+    });
+    return;
+  }
+
+  if (cli.resetSettings || cli.profile) {
+    let cliError = '';
+    if (cli.resetSettings) {
+      const resetResult = store.resetSettings();
+      store.recordAudit('settings-reset', { source: 'cli' });
+      if (!resetResult || !resetResult.ok) {
+        cliError = resetResult && resetResult.error ? resetResult.error : '恢复默认设置失败';
+      }
+    }
+    if (cli.profile) {
+      const importResult = importProfileFileSilent(cli.profile);
+      if (!importResult || !importResult.ok) {
+        cliError = importResult && importResult.error ? importResult.error : '无法导入配置方案';
+      }
+    }
+    applyRuntimeSettings();
+    scheduleAutoUpdateCheck();
+    showHomeWindow();
+    sendToHome('home:refresh-state');
+    if (cliError) {
+      showErrorDialog('启动参数处理失败', cliError);
+    }
+    return;
+  }
+
   showHomeWindow();
   if (file) {
     queueExamFile(file);
@@ -1686,6 +2258,28 @@ if (ensureAdministrator()) {
       .then(() => {
         // 先清理开发态遗留快捷方式，避免首个窗口与通知沿用 Electron 身份
         cleanupStaleDevShortcut();
+        configureSessionPermissions();
+        registerIpcHandlers();
+        store.recordAudit('app-start', { version: app.getVersion() });
+        // 每天首次启动自动备份一次数据
+        store.backupIfNeeded();
+
+        // 命令行参数优先处理：--reset-settings / --profile 在创建窗口前完成
+        let startupCliError = '';
+        if (initialCliOptions.resetSettings) {
+          const resetResult = store.resetSettings();
+          store.recordAudit('settings-reset', { source: 'cli' });
+          if (!resetResult || !resetResult.ok) {
+            startupCliError = resetResult && resetResult.error ? resetResult.error : '恢复默认设置失败';
+          }
+        }
+        if (initialCliOptions.profile) {
+          const importResult = importProfileFileSilent(initialCliOptions.profile);
+          if (!importResult || !importResult.ok) {
+            startupCliError = importResult && importResult.error ? importResult.error : '无法导入配置方案';
+          }
+        }
+
         nativeTheme.themeSource = store.getTheme();
         // 主题跟随系统时，系统深浅色切换需要同步主窗口底色
         nativeTheme.on('updated', () => {
@@ -1697,13 +2291,11 @@ if (ensureAdministrator()) {
             });
           }
         });
-        configureSessionPermissions();
-        registerIpcHandlers();
-        // 每天首次启动自动备份一次数据
-        store.backupIfNeeded();
         // 先建托盘再建主界面：启动最小化到托盘需要据此决定是否显示窗口
         createAppTray();
-        const hideOnStart = store.getStartMinimized() && Boolean(appTray) && !pendingExamFile;
+        const hideOnStart =
+          (store.getStartMinimized() && Boolean(appTray) && !pendingExamFile) ||
+          Boolean(initialCliOptions.exam);
         createHomeWindow({ showOnReady: !hideOnStart });
         // 启动参数带入的配置文件：等主界面显示后再导入（E2E 由测试钩子显式触发）
         if (pendingExamFile && !E2E_MODE) {
@@ -1712,6 +2304,23 @@ if (ensureAdministrator()) {
         applyLaunchOnBoot(store.getLaunchOnBoot());
         // 启动自动检查：仅自动/仅通知模式调度；内部延迟 5 秒且单次调度
         scheduleAutoUpdateCheck();
+        if (startupCliError) {
+          setTimeout(() => showErrorDialog('启动参数处理失败', startupCliError), 100);
+        } else if (initialCliOptions.exam) {
+          startExamByTarget(initialCliOptions.exam, { skipConfirm: true, from: 'cli' })
+            .then((result) => {
+              if (!result || !result.ok) {
+                showHomeWindow();
+                if (result && result.error) {
+                  showErrorDialog('无法进入考试', result.error);
+                }
+              }
+            })
+            .catch((err) => {
+              console.warn('[main] 命令行进入考试失败：', err && err.message ? err.message : err);
+              showHomeWindow();
+            });
+        }
       })
       .catch((err) => {
         console.warn('[main] 启动初始化失败：', err && err.message ? err.message : err);

@@ -49,6 +49,12 @@
             <h2 class="section-title">我的考试</h2>
             <span class="count-badge" id="examCount" aria-live="polite" aria-atomic="true">共 0 个考试</span>
             <span class="count-badge" id="examSortHint" hidden>可拖拽卡片调整顺序</span>
+            <select class="filter-select" id="filterGroup" aria-label="按分组筛选">
+              <option value="">全部分组</option>
+            </select>
+            <select class="filter-select" id="filterTag" aria-label="按标签筛选">
+              <option value="">全部标签</option>
+            </select>
           </div>
           <div class="toolbar-actions">
             <div class="search-box">
@@ -64,6 +70,15 @@
                 </svg>
               </button>
             </div>
+            <button type="button" class="btn btn-secondary" id="btnImportBatch">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true">
+                <path d="M4.6 5.4h14.8v13.2H4.6z"></path>
+                <path d="M4.6 9.6h14.8"></path>
+                <path d="M9.4 13.2h5.2"></path>
+                <path d="M9.4 16h3.4"></path>
+              </svg>
+              <span>批量导入</span>
+            </button>
             <button type="button" class="btn btn-secondary" id="btnImportExam">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true">
                 <path d="M12 15.4V4.4"></path>
@@ -344,6 +359,31 @@
           </section>
 
           <section class="settings-group">
+            <h3 class="settings-group-title">防作弊保护</h3>
+
+            <section class="setting-card">
+              <div class="setting-meta">
+                <h3>防作弊保护</h3>
+                <p>全屏置顶巡检与键盘锁定用于保障考试纪律；严禁作弊，修改前请确认已启用共享屏幕等保障措施。</p>
+              </div>
+              <div class="setting-control setting-control-stack">
+                <div class="switch-list">
+                  <label class="switch-row">
+                    <input type="checkbox" id="togglePatrolEnabled" />
+                    <span class="switch-track" aria-hidden="true"></span>
+                    <span>全屏置顶巡检</span>
+                  </label>
+                  <label class="switch-row">
+                    <input type="checkbox" id="toggleKeyboardLockEnabled" />
+                    <span class="switch-track" aria-hidden="true"></span>
+                    <span>键盘锁定</span>
+                  </label>
+                </div>
+              </div>
+            </section>
+          </section>
+
+          <section class="settings-group">
             <h3 class="settings-group-title">托盘与通知</h3>
 
             <section class="setting-card">
@@ -431,6 +471,11 @@
                     <span class="switch-track" aria-hidden="true"></span>
                     <span>发现更新后自动下载</span>
                   </label>
+                  <label class="switch-row">
+                    <input type="checkbox" id="toggleAutoInstallOnQuit" />
+                    <span class="switch-track" aria-hidden="true"></span>
+                    <span>退出应用时自动安装已下载更新</span>
+                  </label>
                 </div>
                 <button type="button" class="btn btn-secondary" id="btnCheckUpdate">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true">
@@ -487,6 +532,19 @@
                 <button type="button" class="btn btn-danger-outline" id="btnResetSettings">恢复默认设置</button>
               </div>
             </section>
+
+            <section class="setting-card">
+              <div class="setting-meta">
+                <h3>日志与诊断</h3>
+                <p>查看进入/退出考试、导入导出、防作弊设置修改等操作日志，或导出诊断信息便于排查问题。</p>
+              </div>
+              <div class="setting-control setting-control-stack">
+                <div class="setting-button-row">
+                  <button type="button" class="btn btn-secondary" id="btnOpenAuditLogs">查看操作日志</button>
+                  <button type="button" class="btn btn-secondary" id="btnExportDiagnostics">导出诊断信息</button>
+                </div>
+              </div>
+            </section>
           </section>
 
           <section class="settings-group">
@@ -538,6 +596,10 @@
           <input class="input" id="fieldUrl" type="url" maxlength="2000" autocomplete="off" spellcheck="false"
                  inputmode="url" placeholder="https://" aria-describedby="errorUrl" required />
           <p class="field-error" id="errorUrl" hidden></p>
+          <div class="url-check-row">
+            <button type="button" class="btn btn-secondary btn-sm" id="btnCheckUrl">检测连通性</button>
+            <span class="url-check-result" id="urlCheckResult" role="status" hidden></span>
+          </div>
         </div>
 
         <div class="field">
@@ -545,6 +607,56 @@
           <input class="input" id="fieldIcon" type="url" maxlength="2000" autocomplete="off" spellcheck="false"
                  inputmode="url" placeholder="https://" aria-describedby="errorIcon" />
           <p class="field-error" id="errorIcon" hidden></p>
+        </div>
+
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="fieldGroup">分组</label>
+            <input class="input" id="fieldGroup" type="text" maxlength="30" autocomplete="off" spellcheck="false"
+                   placeholder="例如：高一年级 / 数学" />
+          </div>
+          <div class="field">
+            <label for="fieldTags">标签</label>
+            <input class="input" id="fieldTags" type="text" maxlength="120" autocomplete="off" spellcheck="false"
+                   placeholder="多个标签用逗号分隔" />
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="fieldNotes">考前须知</label>
+          <textarea class="input textarea" id="fieldNotes" maxlength="500" rows="3"
+                    placeholder="进入考试前展示给考生的注意事项（可选）"></textarea>
+        </div>
+
+        <div class="field">
+          <label class="switch-row field-switch">
+            <input type="checkbox" id="fieldFavorite" />
+            <span class="switch-track" aria-hidden="true"></span>
+            <span>收藏并置顶</span>
+          </label>
+        </div>
+
+        <div class="field">
+          <label>单场防作弊策略</label>
+          <p class="field-hint">默认跟随全局设置；修改时会提示严禁作弊与共享屏幕等保障措施。</p>
+          <div class="policy-grid">
+            <div class="policy-item">
+              <span class="policy-label">全屏置顶巡检</span>
+              <div class="segmented" id="patrolPolicySegmented" role="group" aria-label="全屏置顶巡检策略">
+                <button type="button" class="segment is-active" id="patrolPolicyInherit" data-policy-value="inherit" aria-pressed="true"><span>跟随全局</span></button>
+                <button type="button" class="segment" id="patrolPolicyOn" data-policy-value="on" aria-pressed="false"><span>开启</span></button>
+                <button type="button" class="segment" id="patrolPolicyOff" data-policy-value="off" aria-pressed="false"><span>关闭</span></button>
+              </div>
+            </div>
+            <div class="policy-item">
+              <span class="policy-label">键盘锁定</span>
+              <div class="segmented" id="keyboardPolicySegmented" role="group" aria-label="键盘锁定策略">
+                <button type="button" class="segment is-active" id="keyboardPolicyInherit" data-policy-value="inherit" aria-pressed="true"><span>跟随全局</span></button>
+                <button type="button" class="segment" id="keyboardPolicyOn" data-policy-value="on" aria-pressed="false"><span>开启</span></button>
+                <button type="button" class="segment" id="keyboardPolicyOff" data-policy-value="off" aria-pressed="false"><span>关闭</span></button>
+              </div>
+            </div>
+          </div>
         </div>
 
         <div class="modal-foot">
@@ -613,6 +725,48 @@
       <div class="modal-foot">
         <button type="button" class="btn btn-secondary" id="btnResetCancel">取消</button>
         <button type="button" class="btn btn-danger" id="btnResetOk">恢复默认</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-layer" id="securityModal" hidden>
+    <div class="modal-backdrop" data-close="security"></div>
+    <div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="securityTitle" aria-describedby="securityMessage">
+      <div class="modal-head">
+        <h3 class="modal-title" id="securityTitle">防作弊设置提醒</h3>
+        <button type="button" class="icon-btn" data-close="security" aria-label="关闭" title="关闭">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true">
+            <path d="M6 6l12 12"></path>
+            <path d="M18 6L6 18"></path>
+          </svg>
+        </button>
+      </div>
+      <p class="confirm-desc" id="securityMessage">确认修改防作弊设置？</p>
+      <p class="security-detail" id="securityDetail">严禁作弊！严禁任何形式的作弊行为。关闭或修改防作弊保护会降低考试环境的防护能力，请务必确保已开启共享屏幕、现场监考等保障措施，并仅用于确有必要的场景。</p>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-secondary" id="btnSecurityCancel">取消</button>
+        <button type="button" class="btn btn-danger" id="btnSecurityOk">确认修改</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-layer" id="auditModal" hidden>
+    <div class="modal-backdrop" data-close="audit"></div>
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="auditTitle">
+      <div class="modal-head">
+        <h3 class="modal-title" id="auditTitle">操作日志</h3>
+        <button type="button" class="icon-btn" data-close="audit" aria-label="关闭" title="关闭">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true">
+            <path d="M6 6l12 12"></path>
+            <path d="M18 6L6 18"></path>
+          </svg>
+        </button>
+      </div>
+      <p class="backup-desc">显示最近的操作与异常记录。</p>
+      <div class="audit-list" id="auditList"></div>
+      <p class="backup-empty" id="auditEmpty" hidden>暂无日志</p>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-secondary" id="btnAuditClose">关闭</button>
       </div>
     </div>
   </div>

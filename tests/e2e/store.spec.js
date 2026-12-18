@@ -6,6 +6,7 @@ const os = require('os');
 const path = require('path');
 
 const store = require('../../store');
+const { describeNetworkError, checkUrlReachable } = require('../../net-diagnostics');
 
 let dataDir;
 
@@ -55,6 +56,9 @@ test('默认状态为浅色、关闭到托盘、仅内置考试', () => {
   expect(state.autoBackup).toBe(true);
   expect(state.backupLimit).toBe(10);
   expect(state.autoDownloadUpdate).toBe(false);
+  expect(state.autoInstallOnQuit).toBe(false);
+  expect(state.patrolEnabled).toBe(true);
+  expect(state.keyboardLockEnabled).toBe(true);
   expect(state.lastView).toBe('home');
   expect(state.windowBounds).toBeNull();
   expect(state.exams).toHaveLength(1);
@@ -625,6 +629,216 @@ test('配置方案导出、解析与导入', () => {
     '甲'
   ]);
   expect(state.exams.some((exam) => exam.builtin)).toBe(true);
+});
+
+test('防作弊全局设置、退出自动安装与单场策略解析', () => {
+  expect(store.getPatrolEnabled()).toBe(true);
+  expect(store.getKeyboardLockEnabled()).toBe(true);
+  expect(store.getAutoInstallOnQuit()).toBe(false);
+
+  expect(store.setPatrolEnabled(false)).toEqual({ ok: true, patrolEnabled: false });
+  expect(store.getPatrolEnabled()).toBe(false);
+  expect(store.setPatrolEnabled('no')).toEqual({ ok: false, error: '无效的全屏置顶巡检设置' });
+
+  expect(store.setKeyboardLockEnabled(false)).toEqual({ ok: true, keyboardLockEnabled: false });
+  expect(store.getKeyboardLockEnabled()).toBe(false);
+  expect(store.setKeyboardLockEnabled(1)).toEqual({ ok: false, error: '无效的键盘锁定设置' });
+
+  expect(store.setAutoInstallOnQuit(true)).toEqual({ ok: true, autoInstallOnQuit: true });
+  expect(store.getAutoInstallOnQuit()).toBe(true);
+  expect(store.setAutoInstallOnQuit('yes')).toEqual({
+    ok: false,
+    error: '无效的退出时自动安装设置'
+  });
+
+  expect(store.resolveExamPolicy({})).toEqual({
+    patrolEnabled: false,
+    keyboardLockEnabled: false
+  });
+  expect(store.resolveExamPolicy({ patrolEnabled: true, keyboardLockEnabled: null })).toEqual({
+    patrolEnabled: true,
+    keyboardLockEnabled: false
+  });
+  expect(store.resolveExamPolicy({ patrolEnabled: false, keyboardLockEnabled: true })).toEqual({
+    patrolEnabled: false,
+    keyboardLockEnabled: true
+  });
+
+  store.resetSettings();
+  expect(store.getPatrolEnabled()).toBe(true);
+  expect(store.getKeyboardLockEnabled()).toBe(true);
+  expect(store.getAutoInstallOnQuit()).toBe(false);
+});
+
+test('考试分组、标签、须知、收藏与单场策略持久化', () => {
+  expect(
+    store.addExam({
+      name: '扩展考试',
+      url: 'https://ext.example.com/',
+      icon: '',
+      group: '  高三年级  ',
+      tags: '数学，期末; 数学 | 重点',
+      favorite: true,
+      notes: '  请携带准考证  ',
+      patrolEnabled: false,
+      keyboardLockEnabled: true
+    })
+  ).toEqual({ ok: true });
+
+  let custom = store.listExams().find((exam) => !exam.builtin);
+  expect(custom).toMatchObject({
+    group: '高三年级',
+    tags: ['数学', '期末', '重点'],
+    favorite: true,
+    notes: '请携带准考证',
+    patrolEnabled: false,
+    keyboardLockEnabled: true
+  });
+
+  store.addExam({ name: '普通考试', url: 'https://normal.example.com/' });
+  const all = store.listExams().filter((exam) => !exam.builtin);
+  expect(all[0].name).toBe('扩展考试');
+  expect(all[1].name).toBe('普通考试');
+
+  expect(store.updateExam(custom.id, { name: '扩展考试改名', url: custom.url })).toMatchObject({
+    ok: true
+  });
+  custom = store.listExams().find((exam) => exam.id === custom.id);
+  expect(custom.name).toBe('扩展考试改名');
+  expect(custom.group).toBe('高三年级');
+  expect(custom.tags).toEqual(['数学', '期末', '重点']);
+  expect(custom.notes).toBe('请携带准考证');
+  expect(custom.patrolEnabled).toBe(false);
+
+  expect(store.setExamFavorite(custom.id, false)).toMatchObject({ ok: true, favorite: false });
+  expect(store.setExamFavorite(custom.id, 'yes')).toEqual({ ok: false, error: '无效的收藏设置' });
+  expect(store.setExamFavorite(store.BUILTIN_EXAM.id, true)).toEqual({
+    ok: false,
+    error: '内置考试不可修改'
+  });
+  expect(store.setExamFavorite('missing', true)).toEqual({ ok: false, error: '考试不存在' });
+});
+
+test('CSV 解析与批量导入跳过无效与冲突记录', () => {
+  const csv = [
+    '\uFEFF名称,网址,图标,分组,标签,须知,收藏',
+    '导入甲,https://a.example.com/,https://a.example.com/i.png,高一,数学;期末,请带准考证,是',
+    '导入乙,https://b.example.com/,,,,,',
+    '"导入丙,带逗号",https://c.example.com/,,高一,英语,,',
+    '坏地址,ftp://bad.example.com/,,,,,',
+    ''
+  ].join('\r\n');
+
+  const parsed = store.parseExamCsv(csv);
+  expect(parsed.ok).toBe(true);
+  expect(parsed.rows).toHaveLength(3);
+  expect(parsed.errors).toHaveLength(1);
+  expect(parsed.rows[0]).toMatchObject({
+    name: '导入甲',
+    url: 'https://a.example.com/',
+    icon: 'https://a.example.com/i.png',
+    group: '高一',
+    tags: ['数学', '期末'],
+    notes: '请带准考证',
+    favorite: true
+  });
+  expect(parsed.rows[2].name).toBe('导入丙,带逗号');
+  expect(parsed.rows[1].favorite).toBe(false);
+
+  store.addExam({ name: '导入甲', url: 'https://existing.example.com/' });
+  const result = store.importExamsBulk(parsed.rows);
+  expect(result.ok).toBe(true);
+  expect(result.imported).toBe(2);
+  expect(result.skipped).toEqual([{ name: '导入甲', reason: '已存在同名考试' }]);
+  const exams = store.listExams().filter((exam) => !exam.builtin);
+  expect(exams.map((exam) => exam.name)).toContain('导入乙');
+  expect(exams.map((exam) => exam.name)).toContain('导入丙,带逗号');
+  expect(exams.find((exam) => exam.name === '导入乙').group).toBe('');
+
+  expect(store.parseExamCsv(null)).toEqual({ ok: false, error: '文件内容不是有效的 CSV' });
+  expect(store.parseExamCsv('"未闭合,https://a.com/').errors[0].message).toBe(
+    'CSV 格式错误（引号未闭合）'
+  );
+  expect(store.importExamsBulk('bad')).toEqual({ ok: false, error: '无效的批量导入数据' });
+});
+
+test('导出与配置方案携带考试扩展字段', () => {
+  store.addExam({
+    name: '扩展导出',
+    url: 'https://export-ext.example.com/',
+    group: '高一',
+    tags: ['数学'],
+    favorite: true,
+    notes: '须知内容',
+    patrolEnabled: false,
+    keyboardLockEnabled: true
+  });
+  const custom = store.listExams().find((exam) => !exam.builtin);
+  const built = store.buildExportPayload(custom.id);
+  expect(built.ok).toBe(true);
+  expect(built.payload.exam).toMatchObject({
+    group: '高一',
+    tags: ['数学'],
+    favorite: true,
+    notes: '须知内容',
+    patrolEnabled: false,
+    keyboardLockEnabled: true
+  });
+
+  const parsed = store.parseExamFile(JSON.stringify(built.payload));
+  expect(parsed.ok).toBe(true);
+  expect(parsed.exam).toMatchObject({
+    group: '高一',
+    tags: ['数学'],
+    favorite: true,
+    notes: '须知内容',
+    patrolEnabled: false,
+    keyboardLockEnabled: true
+  });
+
+  const profile = store.buildProfilePayload();
+  expect(profile.payload.exams[0]).toMatchObject({
+    group: '高一',
+    tags: ['数学'],
+    favorite: true,
+    notes: '须知内容',
+    patrolEnabled: false,
+    keyboardLockEnabled: true
+  });
+});
+
+test('网络错误诊断区分 DNS、证书、代理、超时与连接被拒绝', async () => {
+  expect(describeNetworkError('net::ERR_NAME_NOT_RESOLVED')).toMatchObject({ kind: 'dns' });
+  expect(describeNetworkError('net::ERR_CERT_AUTHORITY_INVALID')).toMatchObject({ kind: 'cert' });
+  expect(describeNetworkError('net::ERR_PROXY_CONNECTION_FAILED')).toMatchObject({ kind: 'proxy' });
+  expect(describeNetworkError('net::ERR_CONNECTION_TIMED_OUT')).toMatchObject({ kind: 'timeout' });
+  expect(describeNetworkError('net::ERR_CONNECTION_REFUSED')).toMatchObject({ kind: 'refused' });
+  expect(describeNetworkError('something unknown').kind).toBe('unknown');
+  expect(describeNetworkError('net::ERR_CONNECTION_REFUSED').message).toContain('连接被拒绝');
+
+  expect(await checkUrlReachable('not-a-url')).toMatchObject({ ok: false, kind: 'invalid' });
+  expect(await checkUrlReachable('ftp://example.com/')).toMatchObject({ ok: false, kind: 'invalid' });
+});
+
+test('审计日志按 JSONL 写入并可倒序读取', () => {
+  expect(store.listAuditLogs()).toEqual([]);
+  store.recordAudit('exam-start', { examId: 'x', source: 'test' });
+  store.recordAudit('exam-crash', { reason: 'crashed' });
+  store.recordAudit('exam-crash-recovered', { attempt: 1 });
+
+  const logs = store.listAuditLogs(2);
+  expect(logs).toHaveLength(2);
+  expect(logs[0]).toMatchObject({ event: 'exam-crash-recovered', detail: { attempt: 1 } });
+  expect(logs[1]).toMatchObject({ event: 'exam-crash', detail: { reason: 'crashed' } });
+  expect(typeof logs[0].time).toBe('number');
+  expect(fs.existsSync(path.join(dataDir, 'logs', 'audit.log'))).toBe(true);
+
+  const all = store.listAuditLogs();
+  expect(all.map((item) => item.event)).toEqual([
+    'exam-crash-recovered',
+    'exam-crash',
+    'exam-start'
+  ]);
 });
 
 test('备份创建、清理与恢复', () => {

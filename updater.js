@@ -88,7 +88,9 @@ function normalizeOptions(options) {
     notifyAvailable: pick('notifyAvailable'),
     playUpdateDoneSound: pick('playUpdateDoneSound'),
     getUpdateCheckMode: pick('getUpdateCheckMode'),
-    autoDownload: pick('autoDownload')
+    autoDownload: pick('autoDownload'),
+    autoInstallOnQuit: pick('autoInstallOnQuit'),
+    recordAudit: pick('recordAudit')
   };
 }
 
@@ -367,6 +369,15 @@ async function downloadAndPromptInstall(params) {
       return;
     }
 
+    let autoInstallOnQuit = false;
+    try {
+      if (actions.autoInstallOnQuit) {
+        autoInstallOnQuit = Boolean(actions.autoInstallOnQuit());
+      }
+    } catch (err) {
+      console.warn('[updater] 读取退出时自动安装设置失败：', errorMessage(err));
+    }
+
     let response = 1;
     try {
       const choice = await showMessageBox(null, {
@@ -377,7 +388,9 @@ async function downloadAndPromptInstall(params) {
           `v${remoteVersion} 已下载完成`,
           `当前版本：v${currentVersion}`,
           '',
-          '点击“立即重启”完成安装，点击“稍后”返回主界面，稍后再安装。'
+          autoInstallOnQuit && !isDev
+            ? '点击“立即重启”完成安装；点击“稍后”返回主界面，退出应用时将自动安装更新。'
+            : '点击“立即重启”完成安装，点击“稍后”返回主界面，稍后再安装。'
         ].join('\n'),
         buttons: ['立即重启', '稍后'],
         defaultId: 0,
@@ -391,10 +404,33 @@ async function downloadAndPromptInstall(params) {
     }
 
     if (response !== 0) {
-      // 保持 autoInstallOnAppQuit 关闭，仅返回主界面
-      console.log('[updater] 用户选择稍后重启，本次不自动安装');
+      if (autoInstallOnQuit && !isDev) {
+        try {
+          autoUpdater.autoInstallOnAppQuit = true;
+        } catch (err) {
+          console.warn('[updater] 开启退出时自动安装失败：', errorMessage(err));
+        }
+        console.log('[updater] 用户选择稍后重启，退出应用时将自动安装更新');
+        try {
+          if (actions.recordAudit) {
+            actions.recordAudit('update-auto-install-on-quit', { version: remoteVersion });
+          }
+        } catch (err) {
+          // 审计失败忽略
+        }
+      } else {
+        // 保持 autoInstallOnAppQuit 关闭，仅返回主界面
+        console.log('[updater] 用户选择稍后重启，本次不自动安装');
+      }
       await returnToMain();
       return;
+    }
+
+    // 立即重启安装：以 quitAndInstall 为准，关闭退出时自动安装标记
+    try {
+      autoUpdater.autoInstallOnAppQuit = false;
+    } catch (err) {
+      // 忽略
     }
 
     // 进入安装：更新流程保持激活，避免安装前因窗口全关而退出

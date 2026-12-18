@@ -36,7 +36,8 @@
       "home-preload.js",
       "exam-window.js",
       "store.js",
-      "tray.js"
+      "tray.js",
+      "net-diagnostics.js"
     ],
     "fileAssociations": [
       {

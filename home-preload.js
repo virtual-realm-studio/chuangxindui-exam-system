@@ -28,8 +28,17 @@ contextBridge.exposeInMainWorld('homeAPI', {
   setSkipExamConfirm: (value) => ipcRenderer.invoke('home:set-skip-exam-confirm', value),
   setExitExamAction: (value) => ipcRenderer.invoke('home:set-exit-exam-action', value),
   setAutoDownloadUpdate: (value) => ipcRenderer.invoke('home:set-auto-download-update', value),
+  setAutoInstallOnQuit: (value) => ipcRenderer.invoke('home:set-auto-install-on-quit', value),
   setAutoBackup: (value) => ipcRenderer.invoke('home:set-auto-backup', value),
   setBackupLimit: (value) => ipcRenderer.invoke('home:set-backup-limit', value),
+  setExamFavorite: (id, value) => ipcRenderer.invoke('home:set-exam-favorite', id, value),
+  setPatrolEnabled: (value) => ipcRenderer.invoke('home:set-patrol-enabled', value),
+  setKeyboardLockEnabled: (value) => ipcRenderer.invoke('home:set-keyboard-lock-enabled', value),
+  checkUrl: (url) => ipcRenderer.invoke('home:check-url', url),
+  importExamsCsv: () => ipcRenderer.invoke('home:import-exams-csv'),
+  createExamShortcut: (id) => ipcRenderer.invoke('home:create-exam-shortcut', id),
+  listAuditLogs: (limit) => ipcRenderer.invoke('home:list-audit-logs', limit),
+  exportDiagnostics: () => ipcRenderer.invoke('home:export-diagnostics'),
   resetSettings: () => ipcRenderer.invoke('home:reset-settings'),
   exportProfile: () => ipcRenderer.invoke('home:export-profile'),
   importProfile: () => ipcRenderer.invoke('home:import-profile'),
@@ -58,5 +67,10 @@ contextBridge.exposeInMainWorld('homeAPI', {
     const l = (_e, payload) => cb(payload);
     ipcRenderer.on('home:theme-appearance', l);
     return () => ipcRenderer.removeListener('home:theme-appearance', l);
+  },
+  onRefreshState: (cb) => {
+    const l = () => cb();
+    ipcRenderer.on('home:refresh-state', l);
+    return () => ipcRenderer.removeListener('home:refresh-state', l);
   }
 });

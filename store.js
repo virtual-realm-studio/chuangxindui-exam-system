@@ -17,8 +17,16 @@ const BUILTIN_EXAM = {
 const DATA_FILE = 'data.json';
 const BACKUP_DIR = 'backups';
 const BACKUP_PATTERN = /^data-\d{8}-\d{6}-\d{3}(?:-\d+)?\.json$/;
+const LOG_DIR = 'logs';
+const AUDIT_LOG_FILE = 'audit.log';
+const AUDIT_LOG_MAX_BYTES = 512 * 1024;
 const PROFILE_FORMAT = 'cxdprofile';
 const PROFILE_VERSION = 1;
+const GROUP_MAX = 30;
+const TAG_MAX_COUNT = 10;
+const TAG_MAX_LENGTH = 20;
+const NOTES_MAX = 500;
+const BULK_MAX_ROWS = 500;
 const THEMES = ['light', 'dark', 'system'];
 const CLOSE_BEHAVIORS = ['tray', 'quit'];
 const DEFAULT_CLOSE_BEHAVIOR = 'tray';
@@ -84,8 +92,44 @@ function sanitizeSettings(raw) {
     skipExamConfirm: normalizeBoolean(source.skipExamConfirm, false),
     exitExamAction: EXIT_EXAM_ACTIONS.includes(source.exitExamAction) ? source.exitExamAction : 'hide',
     autoBackup: normalizeBoolean(source.autoBackup, true),
-    backupLimit: BACKUP_LIMITS.includes(backupLimit) ? backupLimit : 10
+    backupLimit: BACKUP_LIMITS.includes(backupLimit) ? backupLimit : 10,
+    patrolEnabled: normalizeBoolean(source.patrolEnabled, true),
+    keyboardLockEnabled: normalizeBoolean(source.keyboardLockEnabled, true),
+    autoInstallOnQuit: normalizeBoolean(source.autoInstallOnQuit, false)
   };
+}
+
+// 考试分组/标签/须知/单场防作弊策略的通用清洗
+function sanitizeText(value, maxLength) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (!text) return '';
+  return Array.from(text).slice(0, maxLength).join('');
+}
+
+function sanitizeTags(raw) {
+  let source = [];
+  if (Array.isArray(raw)) {
+    source = raw;
+  } else if (typeof raw === 'string') {
+    source = raw.split(/[,，;；|]/);
+  }
+
+  const seen = new Set();
+  const result = [];
+  for (const item of source) {
+    const tag = sanitizeText(item, TAG_MAX_LENGTH);
+    if (!tag || seen.has(tag)) continue;
+    seen.add(tag);
+    result.push(tag);
+    if (result.length >= TAG_MAX_COUNT) break;
+  }
+  return result;
+}
+
+function sanitizePolicyValue(value) {
+  if (value === true) return true;
+  if (value === false) return false;
+  return null;
 }
 
 function defaultData() {
@@ -158,32 +202,43 @@ function buildExamOrder(rawOrder, exams) {
   return result;
 }
 
+// 收藏常数置顶：在已排好的列表内稳定地把收藏项提到前面
+function applyFavoriteOrder(list) {
+  const favorites = [];
+  const normal = [];
+  list.forEach((exam) => {
+    if (exam.favorite === true) favorites.push(exam);
+    else normal.push(exam);
+  });
+  return favorites.concat(normal);
+}
+
 // 按当前排序设置排列自定义考试；内置考试由调用方固定放在最前
 function sortCustomExams(exams, data) {
-  const list = exams.slice();
+  let list = exams.slice();
 
   if (data.examSort === 'name') {
-    return list.sort((a, b) => {
+    list.sort((a, b) => {
       const byName = a.name.localeCompare(b.name, 'zh-CN');
       return byName !== 0 ? byName : (b.createdAt || 0) - (a.createdAt || 0);
     });
-  }
-
-  if (data.examSort === 'recent') {
-    return list.sort((a, b) => {
+  } else if (data.examSort === 'recent') {
+    list.sort((a, b) => {
       const byRecent = (b.lastUsedAt || 0) - (a.lastUsedAt || 0);
       return byRecent !== 0 ? byRecent : (b.createdAt || 0) - (a.createdAt || 0);
     });
+  } else {
+    const order = buildExamOrder(data.examOrder, list);
+    const index = new Map(order.map((id, position) => [id, position]));
+    list.sort((a, b) => {
+      const left = index.has(a.id) ? index.get(a.id) : Number.MAX_SAFE_INTEGER;
+      const right = index.has(b.id) ? index.get(b.id) : Number.MAX_SAFE_INTEGER;
+      if (left !== right) return left - right;
+      return (b.createdAt || 0) - (a.createdAt || 0);
+    });
   }
 
-  const order = buildExamOrder(data.examOrder, list);
-  const index = new Map(order.map((id, position) => [id, position]));
-  return list.sort((a, b) => {
-    const left = index.has(a.id) ? index.get(a.id) : Number.MAX_SAFE_INTEGER;
-    const right = index.has(b.id) ? index.get(b.id) : Number.MAX_SAFE_INTEGER;
-    if (left !== right) return left - right;
-    return (b.createdAt || 0) - (a.createdAt || 0);
-  });
+  return applyFavoriteOrder(list);
 }
 
 function isHttpUrl(value) {
@@ -209,7 +264,18 @@ function validateInput(input) {
   if (!isHttpUrl(url)) return { ok: false, error: '考试网页地址必须是 http 或 https 地址' };
   if (icon && !isHttpUrl(icon)) return { ok: false, error: '网页图标必须是 http 或 https 地址' };
 
-  return { ok: true, name, url, icon };
+  return {
+    ok: true,
+    name,
+    url,
+    icon,
+    group: sanitizeText(source.group, GROUP_MAX),
+    tags: sanitizeTags(source.tags),
+    favorite: source.favorite === true,
+    notes: sanitizeText(source.notes, NOTES_MAX),
+    patrolEnabled: sanitizePolicyValue(source.patrolEnabled),
+    keyboardLockEnabled: sanitizePolicyValue(source.keyboardLockEnabled)
+  };
 }
 
 // 清洗单条自定义考试；非法返回 null
@@ -235,7 +301,20 @@ function sanitizeExam(raw) {
     : 0;
   const icon = typeof raw.icon === 'string' && (raw.icon === '' || isHttpUrl(raw.icon)) ? raw.icon : '';
 
-  return { id, name, url, icon, createdAt, lastUsedAt };
+  return {
+    id,
+    name,
+    url,
+    icon,
+    createdAt,
+    lastUsedAt,
+    group: sanitizeText(raw.group, GROUP_MAX),
+    tags: sanitizeTags(raw.tags),
+    favorite: raw.favorite === true,
+    notes: sanitizeText(raw.notes, NOTES_MAX),
+    patrolEnabled: sanitizePolicyValue(raw.patrolEnabled),
+    keyboardLockEnabled: sanitizePolicyValue(raw.keyboardLockEnabled)
+  };
 }
 
 function backupBrokenFile(file) {
@@ -352,7 +431,13 @@ function addExam(input) {
     url: checked.url,
     icon: checked.icon,
     createdAt: Date.now(),
-    lastUsedAt: 0
+    lastUsedAt: 0,
+    group: checked.group,
+    tags: checked.tags,
+    favorite: checked.favorite,
+    notes: checked.notes,
+    patrolEnabled: checked.patrolEnabled,
+    keyboardLockEnabled: checked.keyboardLockEnabled
   };
   data.exams.push(exam);
   data.examOrder = buildExamOrder([exam.id, ...data.examOrder], data.exams);
@@ -370,11 +455,21 @@ function updateExam(id, payload) {
   const checked = validateInput(payload);
   if (!checked.ok) return { ok: false, error: checked.error };
 
+  const base = data.exams[index];
+  const source = payload && typeof payload === 'object' ? payload : {};
   const exam = {
-    ...data.exams[index],
+    ...base,
     name: checked.name,
     url: checked.url,
-    icon: checked.icon
+    icon: checked.icon,
+    group: source.group !== undefined ? checked.group : base.group,
+    tags: source.tags !== undefined ? checked.tags : base.tags,
+    favorite: source.favorite !== undefined ? checked.favorite : base.favorite,
+    notes: source.notes !== undefined ? checked.notes : base.notes,
+    patrolEnabled: source.patrolEnabled !== undefined ? checked.patrolEnabled : base.patrolEnabled,
+    keyboardLockEnabled: source.keyboardLockEnabled !== undefined
+      ? checked.keyboardLockEnabled
+      : base.keyboardLockEnabled
   };
   data.exams[index] = exam;
   if (!save(data)) return { ok: false, error: SAVE_FAILED_ERROR };
@@ -709,6 +804,283 @@ function getExam(id) {
   return listExams().find((item) => item.id === id) || null;
 }
 
+function getPatrolEnabled() {
+  return load().patrolEnabled;
+}
+
+function setPatrolEnabled(value) {
+  if (typeof value !== 'boolean') return { ok: false, error: '无效的全屏置顶巡检设置' };
+
+  const data = load();
+  data.patrolEnabled = value;
+  if (!save(data)) return { ok: false, error: SAVE_FAILED_ERROR };
+  return { ok: true, patrolEnabled: value };
+}
+
+function getKeyboardLockEnabled() {
+  return load().keyboardLockEnabled;
+}
+
+function setKeyboardLockEnabled(value) {
+  if (typeof value !== 'boolean') return { ok: false, error: '无效的键盘锁定设置' };
+
+  const data = load();
+  data.keyboardLockEnabled = value;
+  if (!save(data)) return { ok: false, error: SAVE_FAILED_ERROR };
+  return { ok: true, keyboardLockEnabled: value };
+}
+
+function getAutoInstallOnQuit() {
+  return load().autoInstallOnQuit;
+}
+
+function setAutoInstallOnQuit(value) {
+  if (typeof value !== 'boolean') return { ok: false, error: '无效的退出时自动安装设置' };
+
+  const data = load();
+  data.autoInstallOnQuit = value;
+  if (!save(data)) return { ok: false, error: SAVE_FAILED_ERROR };
+  return { ok: true, autoInstallOnQuit: value };
+}
+
+// 解析某场考试生效的防作弊策略：单场覆盖优先，否则跟随全局
+function resolveExamPolicy(exam) {
+  const data = load();
+  const patrol = exam && typeof exam.patrolEnabled === 'boolean'
+    ? exam.patrolEnabled
+    : data.patrolEnabled;
+  const keyboard = exam && typeof exam.keyboardLockEnabled === 'boolean'
+    ? exam.keyboardLockEnabled
+    : data.keyboardLockEnabled;
+  return {
+    patrolEnabled: patrol !== false,
+    keyboardLockEnabled: keyboard !== false
+  };
+}
+
+function setExamFavorite(id, value) {
+  if (id === BUILTIN_EXAM.id) return { ok: false, error: '内置考试不可修改' };
+  if (typeof value !== 'boolean') return { ok: false, error: '无效的收藏设置' };
+
+  const data = load();
+  const index = data.exams.findIndex((item) => item.id === id);
+  if (index === -1) return { ok: false, error: '考试不存在' };
+
+  data.exams[index] = { ...data.exams[index], favorite: value };
+  if (!save(data)) return { ok: false, error: SAVE_FAILED_ERROR };
+  return { ok: true, favorite: value, exam: data.exams[index] };
+}
+
+/* =========================================================
+   批量导入（CSV）与审计日志
+   ========================================================= */
+
+function parseCsvLine(line) {
+  const cells = [];
+  let current = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (line[i + 1] === '"') {
+          current += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        current += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      cells.push(current);
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+
+  if (inQuotes) {
+    throw new Error('引号未闭合');
+  }
+  cells.push(current);
+  return cells;
+}
+
+// 解析批量导入 CSV：名称,网址,图标,分组,标签,须知,收藏(可选)
+function parseExamCsv(text) {
+  if (typeof text !== 'string') return { ok: false, error: '文件内容不是有效的 CSV' };
+
+  const content = text.replace(/^\uFEFF/, '');
+  const lines = content.split(/\r?\n/);
+  const rows = [];
+  const errors = [];
+  let headerChecked = false;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (!line.trim()) continue;
+
+    let cells;
+    try {
+      cells = parseCsvLine(line);
+    } catch (err) {
+      errors.push({ line: i + 1, message: 'CSV 格式错误（引号未闭合）' });
+      continue;
+    }
+
+    if (!headerChecked) {
+      headerChecked = true;
+      const first = String(cells[0] || '').trim().toLowerCase();
+      const second = String(cells[1] || '').trim().toLowerCase();
+      if (
+        first.includes('名称') || first === 'name' ||
+        second.includes('网址') || second.includes('地址') || second === 'url'
+      ) {
+        continue;
+      }
+    }
+
+    if (rows.length + errors.length >= BULK_MAX_ROWS) {
+      errors.push({ line: i + 1, message: '超过单次最多 ' + BULK_MAX_ROWS + ' 条的限制，已忽略后续行' });
+      break;
+    }
+
+    const mapped = {
+      name: String(cells[0] || '').trim(),
+      url: String(cells[1] || '').trim(),
+      icon: String(cells[2] || '').trim(),
+      group: String(cells[3] || '').trim(),
+      tags: String(cells[4] || '').trim(),
+      notes: String(cells[5] || '').trim(),
+      favorite: /^(1|true|yes|是|收藏)$/i.test(String(cells[6] || '').trim())
+    };
+
+    const checked = validateInput(mapped);
+    if (!checked.ok) {
+      errors.push({ line: i + 1, message: checked.error });
+      continue;
+    }
+    rows.push({ ...checked, line: i + 1 });
+  }
+
+  return { ok: true, rows, errors };
+}
+
+function importExamsBulk(inputs) {
+  if (!Array.isArray(inputs)) return { ok: false, error: '无效的批量导入数据' };
+
+  const data = load();
+  const existingNames = new Set(data.exams.map((exam) => exam.name.trim()));
+  const existingUrls = new Set(data.exams.map((exam) => normalizeUrl(exam.url)));
+  const newIds = [];
+  const skipped = [];
+  let imported = 0;
+
+  inputs.forEach((raw) => {
+    const checked = validateInput(raw);
+    if (!checked.ok) {
+      skipped.push({ name: raw && raw.name ? String(raw.name) : '', reason: checked.error });
+      return;
+    }
+    const urlKey = normalizeUrl(checked.url);
+    if (existingNames.has(checked.name)) {
+      skipped.push({ name: checked.name, reason: '已存在同名考试' });
+      return;
+    }
+    if (existingUrls.has(urlKey)) {
+      skipped.push({ name: checked.name, reason: '已存在同地址考试' });
+      return;
+    }
+
+    const exam = {
+      id: crypto.randomUUID(),
+      name: checked.name,
+      url: checked.url,
+      icon: checked.icon,
+      createdAt: Date.now(),
+      lastUsedAt: 0,
+      group: checked.group,
+      tags: checked.tags,
+      favorite: checked.favorite,
+      notes: checked.notes,
+      patrolEnabled: checked.patrolEnabled,
+      keyboardLockEnabled: checked.keyboardLockEnabled
+    };
+    data.exams.push(exam);
+    existingNames.add(checked.name);
+    existingUrls.add(urlKey);
+    newIds.push(exam.id);
+    imported += 1;
+  });
+
+  if (imported > 0) {
+    data.examOrder = buildExamOrder([...newIds, ...data.examOrder], data.exams);
+    if (!save(data)) return { ok: false, error: SAVE_FAILED_ERROR };
+  }
+  return { ok: true, imported, skipped };
+}
+
+function auditLogFile() {
+  return path.join(dataDir(), LOG_DIR, AUDIT_LOG_FILE);
+}
+
+// 审计日志采用 JSON Lines 追加写入；超过上限保留最近 400 条
+function recordAudit(event, detail) {
+  try {
+    const file = auditLogFile();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const entry = {
+      time: Date.now(),
+      event: String(event || ''),
+      detail: detail === undefined ? {} : detail
+    };
+    fs.appendFileSync(file, JSON.stringify(entry) + '\n', 'utf8');
+
+    try {
+      if (fs.statSync(file).size > AUDIT_LOG_MAX_BYTES) {
+        const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/).filter(Boolean).slice(-400);
+        fs.writeFileSync(file, lines.join('\n') + '\n', 'utf8');
+      }
+    } catch (err) {
+      // 日志轮转失败忽略
+    }
+  } catch (err) {
+    console.warn('[store] 写入审计日志失败：', err && err.message ? err.message : err);
+  }
+}
+
+function listAuditLogs(limit) {
+  const max = Number.isFinite(Number(limit))
+    ? Math.min(1000, Math.max(1, Math.floor(Number(limit))))
+    : 200;
+
+  try {
+    const lines = fs.readFileSync(auditLogFile(), 'utf8').split(/\r?\n/).filter(Boolean);
+    const result = [];
+    for (let i = lines.length - 1; i >= 0 && result.length < max; i -= 1) {
+      try {
+        const entry = JSON.parse(lines[i]);
+        if (entry && typeof entry === 'object' && typeof entry.event === 'string') {
+          result.push({
+            time: Number(entry.time) || 0,
+            event: entry.event,
+            detail: entry.detail && typeof entry.detail === 'object' ? entry.detail : {}
+          });
+        }
+      } catch (err) {
+        // 忽略损坏的单行日志
+      }
+    }
+    return result;
+  } catch (err) {
+    return [];
+  }
+}
+
 // URL 归一化仅用于冲突判断；非法地址退回 trim 后的原始字符串
 function normalizeUrl(value) {
   const text = typeof value === 'string' ? value.trim() : '';
@@ -736,7 +1108,13 @@ function buildExportPayload(id) {
       exam: {
         name: exam.name,
         url: exam.url,
-        icon: exam.icon
+        icon: exam.icon,
+        group: exam.group || '',
+        tags: Array.isArray(exam.tags) ? exam.tags.slice() : [],
+        favorite: exam.favorite === true,
+        notes: exam.notes || '',
+        patrolEnabled: sanitizePolicyValue(exam.patrolEnabled),
+        keyboardLockEnabled: sanitizePolicyValue(exam.keyboardLockEnabled)
       }
     }
   };
@@ -764,7 +1142,14 @@ function parseExamFile(text) {
 
   const checked = validateInput(source);
   if (!checked.ok) return { ok: false, error: checked.error };
-  return { ok: true, exam: { name: checked.name, url: checked.url, icon: checked.icon } };
+
+  const exam = { name: checked.name, url: checked.url, icon: checked.icon };
+  ['group', 'tags', 'favorite', 'notes', 'patrolEnabled', 'keyboardLockEnabled'].forEach((key) => {
+    if (source[key] !== undefined) {
+      exam[key] = checked[key];
+    }
+  });
+  return { ok: true, exam };
 }
 
 // 在自定义考试中查找同名或同地址的冲突项
@@ -796,11 +1181,21 @@ function importExam(parsedExam, strategy, existingId) {
     const index = data.exams.findIndex((item) => item.id === existingId);
     if (index === -1) return { ok: false, error: '考试不存在' };
 
+    const base = data.exams[index];
+    const has = (key) => Object.prototype.hasOwnProperty.call(parsedExam, key);
     const exam = {
-      ...data.exams[index],
+      ...base,
       name: checked.name,
       url: checked.url,
-      icon: checked.icon
+      icon: checked.icon,
+      group: has('group') ? checked.group : base.group,
+      tags: has('tags') ? checked.tags : base.tags,
+      favorite: has('favorite') ? checked.favorite : base.favorite,
+      notes: has('notes') ? checked.notes : base.notes,
+      patrolEnabled: has('patrolEnabled') ? checked.patrolEnabled : base.patrolEnabled,
+      keyboardLockEnabled: has('keyboardLockEnabled')
+        ? checked.keyboardLockEnabled
+        : base.keyboardLockEnabled
     };
     data.exams[index] = exam;
     if (!save(data)) return { ok: false, error: SAVE_FAILED_ERROR };
@@ -813,7 +1208,13 @@ function importExam(parsedExam, strategy, existingId) {
     url: checked.url,
     icon: checked.icon,
     createdAt: Date.now(),
-    lastUsedAt: 0
+    lastUsedAt: 0,
+    group: checked.group,
+    tags: checked.tags,
+    favorite: checked.favorite,
+    notes: checked.notes,
+    patrolEnabled: checked.patrolEnabled,
+    keyboardLockEnabled: checked.keyboardLockEnabled
   };
   data.exams.push(exam);
   data.examOrder = buildExamOrder([exam.id, ...data.examOrder], data.exams);
@@ -839,7 +1240,13 @@ function buildProfilePayload() {
       url: exam.url,
       icon: exam.icon,
       createdAt: exam.createdAt,
-      lastUsedAt: exam.lastUsedAt
+      lastUsedAt: exam.lastUsedAt,
+      group: exam.group || '',
+      tags: Array.isArray(exam.tags) ? exam.tags.slice() : [],
+      favorite: exam.favorite === true,
+      notes: exam.notes || '',
+      patrolEnabled: sanitizePolicyValue(exam.patrolEnabled),
+      keyboardLockEnabled: sanitizePolicyValue(exam.keyboardLockEnabled)
     }));
 
   return {
@@ -891,7 +1298,13 @@ function parseProfileFile(text) {
       url: checked.url,
       icon: checked.icon,
       createdAt,
-      lastUsedAt
+      lastUsedAt,
+      group: checked.group,
+      tags: checked.tags,
+      favorite: checked.favorite,
+      notes: checked.notes,
+      patrolEnabled: checked.patrolEnabled,
+      keyboardLockEnabled: checked.keyboardLockEnabled
     });
   }
 
@@ -937,7 +1350,13 @@ function importProfile(input) {
       url: checked.url,
       icon: checked.icon,
       createdAt,
-      lastUsedAt
+      lastUsedAt,
+      group: checked.group,
+      tags: checked.tags,
+      favorite: checked.favorite,
+      notes: checked.notes,
+      patrolEnabled: checked.patrolEnabled,
+      keyboardLockEnabled: checked.keyboardLockEnabled
     });
   });
 
@@ -1092,6 +1511,8 @@ module.exports = {
   EXIT_EXAM_ACTIONS,
   BACKUP_LIMITS,
   PROFILE_FORMAT,
+  GROUP_MAX,
+  NOTES_MAX,
   NOTIFICATION_KEYS,
   NOTIFICATION_DEFAULTS,
   getState,
@@ -1142,6 +1563,18 @@ module.exports = {
   setBackupLimit,
   resetSettings,
   getExam,
+  getPatrolEnabled,
+  setPatrolEnabled,
+  getKeyboardLockEnabled,
+  setKeyboardLockEnabled,
+  getAutoInstallOnQuit,
+  setAutoInstallOnQuit,
+  resolveExamPolicy,
+  setExamFavorite,
+  parseExamCsv,
+  importExamsBulk,
+  recordAudit,
+  listAuditLogs,
   buildExportPayload,
   parseExamFile,
   findConflict,

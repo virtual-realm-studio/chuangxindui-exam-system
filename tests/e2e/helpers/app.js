@@ -47,7 +47,8 @@ async function launchApp(options = {}) {
     ...process.env,
     EXAM_E2E: '1',
     EXAM_ALLOW_REMOTE_DEBUG: '1',
-    EXAM_DATA_DIR: dataDir
+    EXAM_DATA_DIR: dataDir,
+    EXAM_SHORTCUT_DIR: path.join(dataDir, 'desktop')
   };
   delete env.EXAM_FORCE_ELEVATION;
   delete env.EXAM_SIMULATE_ELEVATION_FAIL;
@@ -247,7 +248,9 @@ async function startExam(page, app, name) {
 }
 
 function startLocalServer(html) {
+  let requests = 0;
   const server = http.createServer((_req, res) => {
+    requests += 1;
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end(html);
   });
@@ -255,6 +258,7 @@ function startLocalServer(html) {
     server.listen(0, '127.0.0.1', () => {
       resolve({
         url: `http://127.0.0.1:${server.address().port}/`,
+        getRequests: () => requests,
         close: () => new Promise((done) => server.close(done))
       });
     });

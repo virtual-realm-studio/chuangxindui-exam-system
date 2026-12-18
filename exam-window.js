@@ -2,6 +2,7 @@ const { BrowserWindow, globalShortcut, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
+const { describeNetworkError } = require('./net-diagnostics');
 
 const APP_NAME = '创新队考试系统';
 
@@ -19,6 +20,8 @@ let guardFallbackTimer = null;
 let guardEnabled = false;
 // 加载失败弹框期间抑制置顶巡检，避免原生对话框被考试窗口盖住
 let examLoadFailureActive = false;
+// 当前考试窗口生效的防作弊策略（由 createExamWindow 传入）
+let examPolicy = { patrolEnabled: true, keyboardLockEnabled: true };
 
 function isHttpUrl(rawUrl) {
   try {
@@ -106,6 +109,10 @@ function injectPageHardening(webContents) {
 }
 
 function registerSystemShortcutGuards() {
+  if (!examPolicy.keyboardLockEnabled) {
+    unregisterSystemShortcutGuards();
+    return;
+  }
   for (const accelerator of SYSTEM_SHORTCUT_GUARDS) {
     globalShortcut.register(accelerator, () => {});
   }
@@ -198,6 +205,12 @@ function startTopmostGuard(win) {
     return;
   }
 
+  // 用户显式关闭了全屏置顶巡检：不设置置顶、不启动巡检与兜底循环
+  if (!examPolicy.patrolEnabled) {
+    stopTopmostGuard(win);
+    return;
+  }
+
   // E2E 只保留 Electron 置顶，不启动巡检子进程
   if (E2E_MODE) {
     try {
@@ -286,9 +299,26 @@ function startTopmostGuard(win) {
 }
 
 // 创建并返回考试窗口；托盘、通知、主界面由主进程负责
-function createExamWindow(exam) {
+function createExamWindow(exam, options) {
+  const opts = options && typeof options === 'object' ? options : {};
   const examName = (exam && exam.name) || APP_NAME;
   const examUrl = exam && exam.url;
+
+  examPolicy = {
+    patrolEnabled: opts.patrolEnabled !== false,
+    keyboardLockEnabled: opts.keyboardLockEnabled !== false
+  };
+
+  const emitEvent = (event, detail) => {
+    if (typeof opts.onEvent !== 'function') {
+      return;
+    }
+    try {
+      opts.onEvent(event, detail || {});
+    } catch (err) {
+      // 事件上报失败不影响考试窗口
+    }
+  };
 
   const win = new BrowserWindow({
     width: 1280,
@@ -311,6 +341,11 @@ function createExamWindow(exam) {
   win.setMenuBarVisibility(false);
   // 保持允许截屏与屏幕共享
   win.setContentProtection(false);
+
+  let closingWindow = false;
+  win.on('close', () => {
+    closingWindow = true;
+  });
 
   win.on('system-context-menu', (event) => {
     event.preventDefault();
@@ -364,7 +399,21 @@ function createExamWindow(exam) {
     stopTopmostGuard(win);
   });
 
+  let rendererCrashCount = 0;
+  let rendererCrashDialogOpen = false;
+  let rendererCrashTimer = null;
+  let rendererCrashReloadTimer = null;
+
   win.on('closed', () => {
+    closingWindow = true;
+    if (rendererCrashTimer) {
+      clearTimeout(rendererCrashTimer);
+      rendererCrashTimer = null;
+    }
+    if (rendererCrashReloadTimer) {
+      clearTimeout(rendererCrashReloadTimer);
+      rendererCrashReloadTimer = null;
+    }
     stopTopmostGuard(win);
     examLoadFailureActive = false;
     unregisterSystemShortcutGuards();
@@ -383,6 +432,24 @@ function createExamWindow(exam) {
     }
 
     const key = (input.key || '').toLowerCase();
+
+    // 关闭键盘锁定后不拦截普通按键与组合键，只保留退出 / 全屏 / 刷新
+    if (!examPolicy.keyboardLockEnabled) {
+      if (input.alt && !input.control && !input.meta && key === 'f4') {
+        event.preventDefault();
+        win.close();
+      } else if (key === 'f11') {
+        event.preventDefault();
+        toggleFullScreen();
+      } else if (
+        (!input.control && !input.alt && !input.meta && key === 'f5') ||
+        (input.control && !input.alt && !input.meta && key === 'r')
+      ) {
+        event.preventDefault();
+        webContents.reload();
+      }
+      return;
+    }
 
     if (!isAllowedInput(input)) {
       event.preventDefault();
@@ -408,6 +475,110 @@ function createExamWindow(exam) {
 
   webContents.on('dom-ready', () => {
     injectPageHardening(webContents);
+  });
+
+  webContents.on('did-finish-load', () => {
+    if (rendererCrashTimer) {
+      clearTimeout(rendererCrashTimer);
+    }
+    // 页面稳定运行一段时间后重置崩溃计数，允许后续再次触发自动恢复
+    rendererCrashTimer = setTimeout(() => {
+      rendererCrashTimer = null;
+      rendererCrashCount = 0;
+    }, 15000);
+  });
+
+  // 渲染进程崩溃：优先自动重新加载（最多 2 次），仍失败则弹出手动重试/退出对话框
+  webContents.on('render-process-gone', (_event, details) => {
+    if (closingWindow || win.isDestroyed()) {
+      return;
+    }
+    if (typeof opts.isQuitting === 'function') {
+      try {
+        if (opts.isQuitting()) return;
+      } catch (err) {
+        // 忽略退出状态读取失败
+      }
+    }
+
+    const reason = details && details.reason ? String(details.reason) : 'unknown';
+    if (reason === 'clean-exit') {
+      return;
+    }
+
+    rendererCrashCount += 1;
+    emitEvent('exam-crash', { reason, count: rendererCrashCount });
+
+    if (rendererCrashCount <= 2) {
+      emitEvent('exam-crash-recovered', { reason, attempt: rendererCrashCount });
+      if (rendererCrashReloadTimer) {
+        clearTimeout(rendererCrashReloadTimer);
+      }
+      rendererCrashReloadTimer = setTimeout(() => {
+        rendererCrashReloadTimer = null;
+        if (closingWindow || win.isDestroyed()) {
+          return;
+        }
+        try {
+          webContents.reload();
+        } catch (err) {
+          try {
+            win.loadURL(examUrl);
+          } catch (err2) {
+            console.warn('[exam-window] 崩溃后重新加载失败:', err2 && err2.message);
+          }
+        }
+      }, 300);
+      return;
+    }
+
+    if (rendererCrashDialogOpen) {
+      return;
+    }
+    rendererCrashDialogOpen = true;
+    examLoadFailureActive = true;
+    stopTopmostGuard(win);
+
+    dialog.showMessageBox(win, {
+      type: 'error',
+      title: APP_NAME,
+      message: '考试页面多次异常退出',
+      detail: [
+        `考试：${examName}`,
+        `地址：${examUrl}`,
+        `原因：${reason}`,
+        '',
+        '页面已连续异常，请点击“重新加载”继续考试，或“退出考试”。'
+      ].join('\n'),
+      buttons: ['重新加载', '退出考试'],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true
+    }).then((result) => {
+      rendererCrashDialogOpen = false;
+      if (win.isDestroyed()) {
+        return;
+      }
+      if (result && result.response === 0) {
+        rendererCrashCount = 0;
+        emitEvent('exam-reload-retry', { source: 'crash-dialog' });
+        win.loadURL(examUrl).then(() => {
+          if (win.isDestroyed()) {
+            return;
+          }
+          examLoadFailureActive = false;
+          if (win.isFullScreen()) {
+            startTopmostGuard(win);
+          }
+        }).catch((err) => {
+          console.warn('[exam-window] 崩溃后手动重试加载失败:', err && err.message);
+        });
+      } else {
+        win.close();
+      }
+    }).catch(() => {
+      rendererCrashDialogOpen = false;
+    });
   });
 
   // 考试中禁止任何新窗口
@@ -452,11 +623,20 @@ function createExamWindow(exam) {
       // 忽略取消置顶失败
     }
 
+    emitEvent('exam-load-failed', { errorDesc, errorCode });
+    const hint = describeNetworkError(`${errorDesc} ${errorCode}`);
+
     dialog.showMessageBox(win, {
       type: 'error',
       title: APP_NAME,
       message: '网页加载失败',
-      detail: `考试：${examName}\n地址：${examUrl}\n错误：${errorDesc}（${errorCode}）`,
+      detail: [
+        `考试：${examName}`,
+        `地址：${examUrl}`,
+        `错误：${errorDesc}（${errorCode}）`,
+        '',
+        `排查建议：${hint.message}`
+      ].join('\n'),
       buttons: ['重试', '退出考试'],
       defaultId: 0,
       cancelId: 1,
@@ -467,6 +647,7 @@ function createExamWindow(exam) {
         return;
       }
       if (result.response === 0) {
+        emitEvent('exam-reload-retry', { source: 'load-dialog' });
         // 重试成功后恢复巡检；失败时保持抑制，交给下一次 promptLoadFailure
         win.loadURL(examUrl).then(() => {
           if (win.isDestroyed()) {
