@@ -17,7 +17,8 @@ const {
   windowStates,
   emitExamInput,
   startExam,
-  startLocalServer
+  startLocalServer,
+  getClosedPortUrl
 } = require('./helpers/app');
 
 let app;
@@ -72,6 +73,15 @@ function readAudit() {
 
 function customCardNames() {
   return page.locator('.exam-card:not(.is-builtin) .exam-name-text').allTextContents();
+}
+
+async function exitExamByAltF4() {
+  // 等待全屏切换与页面加载稳定，避免关闭瞬间触发加载中止提示
+  await page.waitForTimeout(500);
+  await emitExamInput(app, { key: 'F4', code: 'F4', alt: true, forceFocus: true });
+  await expect
+    .poll(async () => (await windowStates(app)).filter((state) => state.url.startsWith('http://')).length)
+    .toBe(0);
 }
 
 async function findExamWindowText() {
@@ -238,6 +248,7 @@ test('单场防作弊策略修改提示并在进入考试时生效', async () =>
   await page.locator('[aria-label="进入考试 策略考试"]').dispatchEvent('click');
   const examPage = await newWindow;
   await examPage.waitForLoadState('load');
+  await expect(examPage.locator('#app')).toHaveText('策略考试页面');
 
   const dialogs = await getDialogs(app);
   const confirmDialog = dialogs.find((dialog) => dialog.title === '进入考试');
@@ -260,10 +271,7 @@ test('单场防作弊策略修改提示并在进入考试时生效', async () =>
   });
   expect(inputResult).toEqual({ prevented: false });
 
-  await emitExamInput(app, { key: 'F4', code: 'F4', alt: true, forceFocus: true });
-  await expect
-    .poll(async () => (await windowStates(app)).filter((state) => state.url.startsWith('http://')).length)
-    .toBe(0);
+  await exitExamByAltF4();
 });
 
 test('开启跳过确认后考前须知仍先展示', async () => {
@@ -308,6 +316,7 @@ test('开启跳过确认后考前须知仍先展示', async () => {
   await page.locator('[aria-label="进入考试 须知考试"]').dispatchEvent('click');
   const examPage = await newWindow;
   await examPage.waitForLoadState('load');
+  await expect(examPage.locator('#app')).toHaveText('ok');
   await expect
     .poll(async () => (await windowStates(app)).filter((state) => state.url.startsWith('http://')).length)
     .toBe(1);
@@ -323,10 +332,7 @@ test('开启跳过确认后考前须知仍先展示', async () => {
     )
     .toBe(true);
 
-  await emitExamInput(app, { key: 'F4', code: 'F4', alt: true, forceFocus: true });
-  await expect
-    .poll(async () => (await windowStates(app)).filter((state) => state.url.startsWith('http://')).length)
-    .toBe(0);
+  await exitExamByAltF4();
 });
 
 test('分组、标签、收藏置顶与筛选', async () => {
@@ -466,11 +472,12 @@ test('批量导入 CSV 并创建桌面快捷方式', async () => {
 
 test('网址连通性检测区分可访问与连接被拒绝', async () => {
   server = await startLocalServer('<!DOCTYPE html><html><body><p>ok</p></body></html>');
+  const closedUrl = await getClosedPortUrl();
   await openApp();
 
   await page.click('#btnCreateExam');
   await page.fill('#fieldName', '连通性考试');
-  await page.fill('#fieldUrl', 'http://127.0.0.1:1/');
+  await page.fill('#fieldUrl', closedUrl);
   await page.click('#btnCheckUrl');
   await expect(page.locator('#urlCheckResult')).toBeVisible();
   await expect(page.locator('#urlCheckResult')).toHaveAttribute('data-kind', 'error');
@@ -538,13 +545,11 @@ test('考试页面崩溃后自动恢复并记录日志', async () => {
     })
     .toBe(true);
 
-  await emitExamInput(app, { key: 'F4', code: 'F4', alt: true, forceFocus: true });
-  await expect
-    .poll(async () => (await windowStates(app)).filter((state) => state.url.startsWith('http://')).length)
-    .toBe(0);
+  await exitExamByAltF4();
 });
 
 test('加载失败提示包含排查建议并记录日志', async () => {
+  const closedUrl = await getClosedPortUrl();
   await openApp({
     seed: {
       skipExamConfirm: true,
@@ -552,7 +557,7 @@ test('加载失败提示包含排查建议并记录日志', async () => {
         {
           id: 'fail-exam',
           name: '无法加载考试',
-          url: 'http://127.0.0.1:1/',
+          url: closedUrl,
           icon: '',
           createdAt: 100
         }
@@ -648,6 +653,7 @@ test('命令行 --exam 启动直接进入指定考试', async () => {
       timeout: 20 * 1000
     })
     .toBe(true);
+  await expect.poll(findExamWindowText, { timeout: 20 * 1000 }).toContain('命令行考试页面');
   await expect
     .poll(() =>
       readAudit().some(
@@ -666,10 +672,7 @@ test('命令行 --exam 启动直接进入指定考试', async () => {
   expect(exam).toBeTruthy();
   expect(home ? home.visible : false).toBe(false);
 
-  await emitExamInput(app, { key: 'F4', code: 'F4', alt: true, forceFocus: true });
-  await expect
-    .poll(async () => (await windowStates(app)).filter((state) => state.url.startsWith('http://')).length)
-    .toBe(0);
+  await exitExamByAltF4();
 });
 
 test('命令行 --reset-settings 与 --profile 在启动时生效', async () => {

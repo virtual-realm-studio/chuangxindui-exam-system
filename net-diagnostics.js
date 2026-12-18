@@ -44,6 +44,11 @@ const ERROR_RULES = [
     test: /ERR_ADDRESS_UNREACHABLE|ERR_ADDRESS_INVALID/i,
     kind: 'unreachable',
     message: '网络不可达：请检查网址、路由或本机网络配置。'
+  },
+  {
+    test: /ERR_UNSAFE_PORT|ERR_PORT_UNSAFE/i,
+    kind: 'unsafe-port',
+    message: '端口被浏览器安全策略禁止访问：请更换为 80、443、8080 等常用端口。'
   }
 ];
 
@@ -61,76 +66,144 @@ function describeNetworkError(raw) {
   };
 }
 
+function buildHttpResult(status, latencyMs) {
+  if (status >= 500) {
+    return {
+      ok: false,
+      kind: 'http',
+      status,
+      latencyMs,
+      message: `服务器返回 HTTP ${status}，考试网页暂时异常，请稍后重试或联系管理员。`
+    };
+  }
+  if (status >= 400) {
+    return {
+      ok: false,
+      kind: 'http',
+      status,
+      latencyMs,
+      message: `网址返回 HTTP ${status}，请检查考试地址是否正确。`
+    };
+  }
+  return {
+    ok: true,
+    status,
+    latencyMs,
+    message: `网址可访问（HTTP ${status}，耗时 ${latencyMs} ms）`
+  };
+}
+
 // 检测考试网页是否可达：返回 { ok, status, latencyMs, message } 或 { ok:false, kind, message }
-async function checkUrlReachable(rawUrl) {
+// 使用 Electron net.request 走 Chromium 网络栈，可拿到 net::ERR_* 错误码用于区分 DNS/证书/代理/超时/拒绝
+function checkUrlReachable(rawUrl) {
   const url = typeof rawUrl === 'string' ? rawUrl.trim() : '';
   let parsed;
   try {
     parsed = new URL(url);
   } catch (err) {
-    return { ok: false, kind: 'invalid', message: '请输入完整网址，例如 https://exam.example.com' };
+    return Promise.resolve({ ok: false, kind: 'invalid', message: '请输入完整网址，例如 https://exam.example.com' });
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    return { ok: false, kind: 'invalid', message: '仅支持 http:// 或 https:// 开头的网址' };
+    return Promise.resolve({ ok: false, kind: 'invalid', message: '仅支持 http:// 或 https:// 开头的网址' });
   }
   if (!parsed.hostname) {
-    return { ok: false, kind: 'invalid', message: '请输入完整网址，例如 https://exam.example.com' };
+    return Promise.resolve({ ok: false, kind: 'invalid', message: '请输入完整网址，例如 https://exam.example.com' });
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), CHECK_TIMEOUT_MS);
-  const startedAt = Date.now();
-
-  try {
+  return new Promise((resolve) => {
     const { net } = require('electron');
-    const response = await net.fetch(parsed.href, {
-      method: 'GET',
-      redirect: 'follow',
-      cache: 'no-store',
-      signal: controller.signal
-    });
-    const latencyMs = Date.now() - startedAt;
-    const status = response && typeof response.status === 'number' ? response.status : 0;
+    const startedAt = Date.now();
+    let settled = false;
+    let timer = null;
 
-    if (status >= 500) {
-      return {
-        ok: false,
-        kind: 'http',
-        status,
-        latencyMs,
-        message: `服务器返回 HTTP ${status}，考试网页暂时异常，请稍后重试或联系管理员。`
-      };
-    }
-    if (status >= 400) {
-      return {
-        ok: false,
-        kind: 'http',
-        status,
-        latencyMs,
-        message: `网址返回 HTTP ${status}，请检查考试地址是否正确。`
-      };
-    }
-    return {
-      ok: true,
-      status,
-      latencyMs,
-      message: `网址可访问（HTTP ${status}，耗时 ${latencyMs} ms）`
+    const finish = (result) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      resolve(result);
     };
-  } catch (err) {
-    const name = err && err.name ? String(err.name) : '';
-    const detail = err && err.message ? String(err.message) : String(err || '');
-    if (name === 'AbortError' || /abort/i.test(detail)) {
-      return {
+
+    let request;
+    try {
+      request = net.request({
+        method: 'GET',
+        url: parsed.href,
+        redirect: 'follow',
+        cache: 'no-store'
+      });
+    } catch (err) {
+      finish({
+        ok: false,
+        kind: 'unknown',
+        message: '无法发起网络请求，请检查网址与网络环境后重试。'
+      });
+      return;
+    }
+
+    timer = setTimeout(() => {
+      const timeoutResult = {
         ok: false,
         kind: 'timeout',
         message: '连接超时：请检查网络连接、代理或防火墙设置后重试。'
       };
+      try {
+        request.abort();
+      } catch (err) {
+        // 忽略中止失败
+      }
+      finish(timeoutResult);
+    }, CHECK_TIMEOUT_MS);
+
+    request.on('response', (response) => {
+      if (settled) {
+        return;
+      }
+      const latencyMs = Date.now() - startedAt;
+      const status = response && typeof response.statusCode === 'number' ? response.statusCode : 0;
+      // 仅需响应状态码，及时释放响应数据流
+      if (response && typeof response.on === 'function') {
+        response.on('data', () => {});
+        response.on('error', () => {});
+      }
+      finish(buildHttpResult(status, latencyMs));
+    });
+
+    request.on('error', (err) => {
+      if (settled) {
+        return;
+      }
+      const parts = [];
+      if (err && err.code) parts.push(String(err.code));
+      if (err && err.message) parts.push(String(err.message));
+      if (err && err.cause && err.cause.message) parts.push(String(err.cause.message));
+      const detail = parts.length ? parts.join(' ') : String(err || '');
+      const described = describeNetworkError(detail);
+      finish({ ok: false, kind: described.kind, message: described.message });
+    });
+
+    request.on('abort', () => {
+      finish({
+        ok: false,
+        kind: 'timeout',
+        message: '连接超时：请检查网络连接、代理或防火墙设置后重试。'
+      });
+    });
+
+    try {
+      request.end();
+    } catch (err) {
+      finish({
+        ok: false,
+        kind: 'unknown',
+        message: '无法发起网络请求，请检查网址与网络环境后重试。'
+      });
     }
-    const described = describeNetworkError(detail);
-    return { ok: false, kind: described.kind, message: described.message };
-  } finally {
-    clearTimeout(timer);
-  }
+  });
 }
 
 module.exports = { describeNetworkError, checkUrlReachable };

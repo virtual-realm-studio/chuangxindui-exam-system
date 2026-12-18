@@ -247,6 +247,15 @@ async function startExam(page, app, name) {
   return examPage;
 }
 
+// 获取一个刚释放的本地端口地址，用于稳定触发“连接被拒绝”而不落入浏览器禁用端口
+async function getClosedPortUrl() {
+  const probe = http.createServer();
+  await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve));
+  const port = probe.address().port;
+  await new Promise((resolve) => probe.close(resolve));
+  return `http://127.0.0.1:${port}/`;
+}
+
 function startLocalServer(html) {
   let requests = 0;
   const server = http.createServer((_req, res) => {
@@ -287,5 +296,6 @@ module.exports = {
   emitExamInput,
   startExam,
   startLocalServer,
+  getClosedPortUrl,
   examCard
 };

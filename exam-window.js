@@ -596,7 +596,7 @@ function createExamWindow(exam, options) {
   let loadFailureDialogOpen = false;
 
   function promptLoadFailure(errorDesc, errorCode) {
-    if (loadFailureDialogOpen || win.isDestroyed()) {
+    if (loadFailureDialogOpen || closingWindow || win.isDestroyed()) {
       return;
     }
 
@@ -669,7 +669,7 @@ function createExamWindow(exam, options) {
   }
 
   webContents.on('did-fail-load', (_event, errorCode, errorDesc, _validatedURL, isMainFrame) => {
-    if (isMainFrame === false) {
+    if (isMainFrame === false || closingWindow) {
       return;
     }
     // -3 为用户主动中止或导航被替换
@@ -680,6 +680,9 @@ function createExamWindow(exam, options) {
   });
 
   win.loadURL(examUrl).catch((err) => {
+    if (closingWindow || win.isDestroyed()) {
+      return;
+    }
     console.warn('[exam-window] 加载考试页面失败:', err && err.message);
     // did-fail-load 未触发时的兜底（例如页面停在 chrome-error://）
     promptLoadFailure(err && err.message ? err.message : String(err), 'LOAD_FAILED');

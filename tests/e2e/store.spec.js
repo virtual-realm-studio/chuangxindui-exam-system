@@ -813,6 +813,7 @@ test('网络错误诊断区分 DNS、证书、代理、超时与连接被拒绝'
   expect(describeNetworkError('net::ERR_PROXY_CONNECTION_FAILED')).toMatchObject({ kind: 'proxy' });
   expect(describeNetworkError('net::ERR_CONNECTION_TIMED_OUT')).toMatchObject({ kind: 'timeout' });
   expect(describeNetworkError('net::ERR_CONNECTION_REFUSED')).toMatchObject({ kind: 'refused' });
+  expect(describeNetworkError('ERR_UNSAFE_PORT (-312)')).toMatchObject({ kind: 'unsafe-port' });
   expect(describeNetworkError('something unknown').kind).toBe('unknown');
   expect(describeNetworkError('net::ERR_CONNECTION_REFUSED').message).toContain('连接被拒绝');
 
