@@ -20,6 +20,8 @@ let windowOptions = null;
 let closingByProgram = false;
 // 已注册的具名 IPC 处理器引用，供 closed 时注销
 let ipcHandlers = null;
+// 最近一次状态推送：页面未就绪时的推送会丢失，需在 did-finish-load 后补发
+let lastStatePayload = null;
 
 function isUsable(win) {
   return Boolean(win) && !win.isDestroyed();
@@ -120,6 +122,7 @@ function createWindow(options) {
   unregisterIpcHandlers();
   windowOptions = config;
   closingByProgram = false;
+  lastStatePayload = null;
 
   let win;
   try {
@@ -170,6 +173,11 @@ function createWindow(options) {
     } catch (err) {
       // 忽略缩放设置失败
     }
+    // 页面就绪前推送的状态（例如下载立即失败）会被丢弃，这里补发最后一次状态，
+    // 否则进度窗口会一直停在“正在下载”且没有重试按钮
+    if (lastStatePayload) {
+      postToWindow(CHANNEL_STATE, lastStatePayload);
+    }
   });
 
   const contents = win.webContents;
@@ -189,6 +197,12 @@ function createWindow(options) {
       return;
     }
     win.show();
+    // 下载可能在窗口显示前就已失败：此时必须保留失败态，不能无条件重置为“正在下载”，
+    // 否则进度窗口会停在 0% 且没有重试按钮
+    if (lastStatePayload) {
+      postToWindow(CHANNEL_STATE, lastStatePayload);
+      return;
+    }
     const current = windowOptions || {};
     sendState({
       state: 'downloading',
@@ -225,6 +239,7 @@ function createWindow(options) {
       progressWindow = null;
     }
     windowOptions = null;
+    lastStatePayload = null;
   });
 
   registerIpcHandlers(config);
@@ -248,7 +263,8 @@ function sendProgress(payload) {
 }
 
 function sendState(payload) {
-  postToWindow(CHANNEL_STATE, payload || {});
+  lastStatePayload = payload || {};
+  postToWindow(CHANNEL_STATE, lastStatePayload);
 }
 
 // 任务栏进度：0..1 为进度，-1 为清除

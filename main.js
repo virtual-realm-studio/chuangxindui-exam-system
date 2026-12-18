@@ -1502,7 +1502,9 @@ function createExamShortcut(id) {
       args,
       cwd: isDev ? app.getAppPath() : path.dirname(process.execPath),
       description: `创新队考试系统 - ${exam.name}`,
-      icon: ICON_FILE,
+      // 打包后 favicon.ico 位于 app.asar 内，Windows 快捷方式无法读取，
+      // 改用已内嵌应用图标的 exe，避免桌面快捷方式显示为空白图标
+      icon: isDev ? ICON_FILE : process.execPath,
       iconIndex: 0,
       appUserModelId: APP_USER_MODEL_ID
     });
@@ -2212,7 +2214,8 @@ function handleSecondInstance(_event, argv) {
   const cli = parseCliOptions(args);
 
   if (getExamWindow()) {
-    if (appTray) {
+    // 仅在确实携带配置文件时提示「无法导入」，避免快捷方式/普通重启被误报为导入失败
+    if (file && appTray) {
       appTray.notify(IMPORT_EXAM_BLOCKED_BODY);
     }
     focusExam();

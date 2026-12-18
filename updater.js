@@ -428,6 +428,12 @@ async function downloadAndPromptInstall(params) {
       if (autoInstallOnQuit && !isDev) {
         try {
           autoUpdater.autoInstallOnAppQuit = true;
+          // electron-updater 只在下载完成时按「当时」的 autoInstallOnAppQuit 注册退出安装钩子，
+          // 而下载期间该开关固定为关闭（见 configureAutoUpdater），因此这里必须显式补注册，
+          // 否则用户选择「稍后」后退出应用不会安装已下载的更新
+          if (typeof autoUpdater.addQuitHandler === 'function') {
+            autoUpdater.addQuitHandler();
+          }
         } catch (err) {
           console.warn('[updater] 开启退出时自动安装失败：', errorMessage(err));
         }
