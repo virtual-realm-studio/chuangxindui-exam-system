@@ -90,8 +90,21 @@ function normalizeOptions(options) {
     getUpdateCheckMode: pick('getUpdateCheckMode'),
     autoDownload: pick('autoDownload'),
     autoInstallOnQuit: pick('autoInstallOnQuit'),
-    recordAudit: pick('recordAudit')
+    recordAudit: pick('recordAudit'),
+    recordLog: pick('recordLog')
   };
+}
+
+// 写入更新日志（设置页「更新与启动日志」面板读取）；写入失败不影响更新流程
+function logUpdate(actions, event, level, message, detail) {
+  if (!actions || typeof actions.recordLog !== 'function') {
+    return;
+  }
+  try {
+    actions.recordLog(event, { level, message, detail: detail || {} });
+  } catch (err) {
+    // 日志写入失败忽略
+  }
 }
 
 // 考试中或更新流程中：本次检查跳过；回调异常按未阻塞处理，避免卡死更新入口
@@ -251,6 +264,10 @@ async function downloadAndPromptInstall(params) {
     const checkResult = await autoUpdater.checkForUpdates();
     const availableVersion = checkResult && checkResult.updateInfo ? checkResult.updateInfo.version : null;
     if (!availableVersion || compareVersions(availableVersion, currentVersion) <= 0) {
+      logUpdate(actions, 'download-aborted', 'warn', '下载前复核版本未发现可用更新', {
+        currentVersion,
+        targetVersion: remoteVersion
+      });
       await showMessageBox(resolveParentWindow(actions.getWindow), {
         type: 'info',
         title: '未找到可用更新',
@@ -265,6 +282,10 @@ async function downloadAndPromptInstall(params) {
   } catch (err) {
     const detail = errorMessage(err);
     console.warn('[updater] 检查更新失败：', detail);
+    logUpdate(actions, 'download-failed', 'error', '下载前检查更新失败：' + detail, {
+      currentVersion,
+      targetVersion: remoteVersion
+    });
     await showMessageBox(resolveParentWindow(actions.getWindow), {
       type: 'error',
       title: '更新失败',
@@ -411,6 +432,9 @@ async function downloadAndPromptInstall(params) {
           console.warn('[updater] 开启退出时自动安装失败：', errorMessage(err));
         }
         console.log('[updater] 用户选择稍后重启，退出应用时将自动安装更新');
+        logUpdate(actions, 'install-on-quit-armed', 'info', `已设为退出应用时自动安装 v${remoteVersion}`, {
+          version: remoteVersion
+        });
         try {
           if (actions.recordAudit) {
             actions.recordAudit('update-auto-install-on-quit', { version: remoteVersion });
@@ -421,6 +445,9 @@ async function downloadAndPromptInstall(params) {
       } else {
         // 保持 autoInstallOnAppQuit 关闭，仅返回主界面
         console.log('[updater] 用户选择稍后重启，本次不自动安装');
+        logUpdate(actions, 'install-later', 'info', `已选择稍后安装 v${remoteVersion}`, {
+          version: remoteVersion
+        });
       }
       await returnToMain();
       return;
@@ -437,6 +464,9 @@ async function downloadAndPromptInstall(params) {
     if (isDev) {
       // 开发态不执行真实安装，直接回到主界面，避免无窗口驻留
       console.log('[updater] 开发态不执行真实安装，返回主界面');
+      logUpdate(actions, 'install-skipped', 'warn', '开发态不执行真实安装，已返回主界面', {
+        version: remoteVersion
+      });
       await returnToMain();
       return;
     }
@@ -445,26 +475,45 @@ async function downloadAndPromptInstall(params) {
     // 若调用返回但进程未退出，则兜底恢复主界面，避免更新流程永久锁死考试入口
     const installWatchdog = setTimeout(() => {
       console.warn('[updater] 安装启动超时，恢复主界面');
+      logUpdate(actions, 'install-timeout', 'error', '安装启动超时，已恢复主界面', {
+        version: remoteVersion
+      });
       returnToMain().catch((err) => {
         console.warn('[updater] 安装超时后恢复主界面失败：', errorMessage(err));
       });
     }, 30000);
 
+    logUpdate(actions, 'install-start', 'info', `正在退出并安装 v${remoteVersion}`, {
+      version: remoteVersion
+    });
+
     try {
       autoUpdater.quitAndInstall(true, true);
     } catch (err) {
       clearTimeout(installWatchdog);
-      console.warn('[updater] 调用安装失败：', errorMessage(err));
+      const detail = errorMessage(err);
+      console.warn('[updater] 调用安装失败：', detail);
+      logUpdate(actions, 'install-failed', 'error', '调用安装失败：' + detail, {
+        version: remoteVersion
+      });
       await returnToMain();
     }
   }
 
   // 执行一次下载会话（首次下载与重试共用）
-  async function runDownloadSession() {
+  async function runDownloadSession(isRetry) {
     session.cancelled = false;
     session.finishing = false;
     session.token = createCancellationToken();
     const token = session.token;
+
+    logUpdate(
+      actions,
+      'download-start',
+      'info',
+      (isRetry ? '重新开始下载 v' : '开始下载 v') + remoteVersion,
+      { currentVersion, targetVersion: remoteVersion, retry: isRetry === true }
+    );
 
     attachProgressListener();
 
@@ -480,6 +529,9 @@ async function downloadAndPromptInstall(params) {
     // 主动取消：静默处理，界面已由取消入口切回主界面
     if (session.cancelled || isCancellationError(failure)) {
       console.log('[updater] 更新下载已取消');
+      logUpdate(actions, 'download-cancelled', 'info', `已取消下载 v${remoteVersion}`, {
+        targetVersion: remoteVersion
+      });
       return;
     }
 
@@ -490,6 +542,9 @@ async function downloadAndPromptInstall(params) {
       session.finishing = true;
       const detail = errorMessage(failure);
       console.warn('[updater] 更新下载失败：', detail);
+      logUpdate(actions, 'download-failed', 'error', '更新下载失败：' + detail, {
+        targetVersion: remoteVersion
+      });
       updateWindow.setTaskbarProgress(-1);
       // 不关闭进度窗口，等待用户点「重试下载」或「返回主界面」
       updateWindow.sendState({
@@ -507,6 +562,10 @@ async function downloadAndPromptInstall(params) {
     session.finishing = true;
 
     console.log('[updater] 更新下载完成：v' + remoteVersion);
+    logUpdate(actions, 'download-done', 'success', `v${remoteVersion} 下载完成`, {
+      currentVersion,
+      targetVersion: remoteVersion
+    });
     updateWindow.setTaskbarProgress(1);
     // 下载完成提示音由主进程按用户偏好决定是否播放
     try {
@@ -566,7 +625,11 @@ async function downloadAndPromptInstall(params) {
       targetVersion: remoteVersion
     });
 
-    runDownloadSession().catch((err) => {
+    logUpdate(actions, 'download-retry', 'info', `准备重试下载 v${remoteVersion}`, {
+      targetVersion: remoteVersion
+    });
+
+    runDownloadSession(true).catch((err) => {
       console.warn('[updater] 重试下载出现未预期异常：', errorMessage(err));
     });
   }
@@ -588,6 +651,9 @@ async function downloadAndPromptInstall(params) {
   });
 
   if (!progressWin) {
+    logUpdate(actions, 'download-failed', 'error', '无法创建下载窗口，已取消本次更新', {
+      targetVersion: remoteVersion
+    });
     await showMessageBox(resolveParentWindow(actions.getWindow), {
       type: 'error',
       title: '更新失败',
@@ -621,12 +687,15 @@ async function downloadAndPromptInstall(params) {
 
   // 5. 开始下载
   try {
-    await runDownloadSession();
+    await runDownloadSession(false);
   } catch (err) {
     const detail = errorMessage(err);
     console.warn('[updater] 下载会话异常：', detail);
     if (!session.cancelled) {
       session.finishing = true;
+      logUpdate(actions, 'download-failed', 'error', '下载会话异常：' + detail, {
+        targetVersion: remoteVersion
+      });
       updateWindow.setTaskbarProgress(-1);
       updateWindow.sendState({
         state: 'failed',
@@ -642,26 +711,40 @@ async function downloadAndPromptInstall(params) {
 // 返回结果对象，自动检查时调用方丢弃返回值即等于静默处理
 async function runCheck(rawOptions) {
   const actions = normalizeOptions(rawOptions);
+  // manual：设置页手动检测；auto：启动后自动检测
+  const trigger = rawOptions && typeof rawOptions.autoCheckMode === 'string' && rawOptions.autoCheckMode
+    ? 'auto'
+    : 'manual';
 
   if (isUpdateBlocked(actions)) {
     console.log('[updater] 考试中或更新流程中，跳过本次检查');
+    logUpdate(actions, 'check-blocked', 'warn', '本次更新检查已跳过：正在考试或更新中', { trigger });
     return { status: 'blocked', message: '考试进行中，暂不能检查更新' };
   }
 
   const isDev = isDevLaunch();
   if (isDev && process.env.EXAM_UPDATE_FORCE_DEV !== '1') {
     console.log('[updater] 开发态不检查更新');
+    logUpdate(actions, 'check-skipped', 'info', '已跳过更新检查：开发态不检查更新', { trigger });
     return { status: 'dev-skipped', message: '开发态不检查更新' };
   }
 
   if (!isInstalledBuild()) {
     console.log('[updater] 免安装版不支持自动更新');
+    logUpdate(actions, 'check-skipped', 'warn', '已跳过更新检查：免安装版不支持自动更新', { trigger });
     return { status: 'unsupported', message: '免安装版不支持自动更新，请下载安装包更新' };
   }
 
   const server = resolveServerUrl();
   const config = await fetchUpdateConfig(server);
   if (!config || !config.version) {
+    logUpdate(
+      actions,
+      'check-failed',
+      'error',
+      `检查更新失败：无法获取更新配置（${server}），请检查网络、代理或更新服务状态`,
+      { trigger, server }
+    );
     return { status: 'error', message: '检查更新失败，请稍后重试' };
   }
 
@@ -669,12 +752,20 @@ async function runCheck(rawOptions) {
   const remoteVersion = String(config.version).trim();
   const currentVersion = app.getVersion();
   if (compareVersions(remoteVersion, currentVersion) <= 0) {
+    logUpdate(actions, 'check-latest', 'success', `已是最新版本 v${remoteVersion}`, {
+      trigger,
+      currentVersion,
+      remoteVersion
+    });
     return { status: 'latest', currentVersion, remoteVersion };
   }
 
   // 拉配置期间可能已进入考试或更新流程：此时不弹任何更新提示
   if (isUpdateBlocked(actions)) {
     console.log('[updater] 检查期间进入考试或更新流程，放弃本次提示');
+    logUpdate(actions, 'check-blocked', 'warn', '本次更新检查已跳过：检查期间进入考试或更新流程', {
+      trigger
+    });
     return { status: 'blocked', message: '考试进行中，暂不能检查更新' };
   }
 
@@ -689,9 +780,15 @@ async function runCheck(rawOptions) {
     : '';
   if (autoCheckMode === 'manual') {
     console.log('[updater] 已关闭启动自动检测');
+    logUpdate(actions, 'check-skipped', 'info', '已跳过启动自动检查：当前为仅手动模式', { trigger });
     return { status: 'skipped', message: '已关闭启动自动检测' };
   }
   if (autoCheckMode === 'notify') {
+    logUpdate(actions, 'check-available', 'success', `发现新版本 v${remoteVersion}（仅通知）`, {
+      trigger,
+      currentVersion,
+      remoteVersion
+    });
     try {
       if (actions.notifyAvailable) {
         actions.notifyAvailable({ version: remoteVersion });
@@ -713,6 +810,11 @@ async function runCheck(rawOptions) {
       console.warn('[updater] 读取自动下载设置失败：', errorMessage(err));
     }
     if (autoDownload) {
+      logUpdate(actions, 'check-available', 'success', `发现新版本 v${remoteVersion}，开始自动下载`, {
+        trigger,
+        currentVersion,
+        remoteVersion
+      });
       downloadAndPromptInstall({
         actions,
         remoteVersion,
@@ -746,8 +848,19 @@ async function runCheck(rawOptions) {
   if (!choice || choice.response !== 0) {
     // 选择“稍后”：本次不再提示
     console.log('[updater] 用户选择稍后更新');
+    logUpdate(actions, 'check-available', 'info', `发现新版本 v${remoteVersion}，已选择稍后更新`, {
+      trigger,
+      currentVersion,
+      remoteVersion
+    });
     return { status: 'available', currentVersion, remoteVersion, declined: true };
   }
+
+  logUpdate(actions, 'check-available', 'success', `发现新版本 v${remoteVersion}，开始下载`, {
+    trigger,
+    currentVersion,
+    remoteVersion
+  });
 
   // 立即更新：不 await 整个下载流程，先返回结果让调用方恢复界面
   downloadAndPromptInstall({
@@ -785,6 +898,9 @@ function scheduleUpdateCheck(options) {
     }
     if (mode === 'manual') {
       console.log('[updater] 已关闭启动自动检测，跳过本次检查');
+      logUpdate(actions, 'check-skipped', 'info', '已跳过启动自动检查：当前为仅手动模式', {
+        trigger: 'auto'
+      });
       // 本次未执行检查，放开标记以便稍后切回自动模式时还能调度
       scheduled = false;
       return;
@@ -804,7 +920,11 @@ async function checkForUpdatesNow(options) {
   try {
     return await runCheck(options);
   } catch (err) {
-    console.warn('[updater] 手动检查更新出现未预期异常：', errorMessage(err));
+    const detail = errorMessage(err);
+    console.warn('[updater] 手动检查更新出现未预期异常：', detail);
+    logUpdate(normalizeOptions(options), 'check-failed', 'error', '检查更新出现未预期异常：' + detail, {
+      trigger: 'manual'
+    });
     return { status: 'error', message: '检查更新失败，请稍后重试' };
   }
 }

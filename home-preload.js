@@ -38,6 +38,7 @@ contextBridge.exposeInMainWorld('homeAPI', {
   importExamsCsv: () => ipcRenderer.invoke('home:import-exams-csv'),
   createExamShortcut: (id) => ipcRenderer.invoke('home:create-exam-shortcut', id),
   listAuditLogs: (limit) => ipcRenderer.invoke('home:list-audit-logs', limit),
+  listRuntimeLogs: (limit, category) => ipcRenderer.invoke('home:list-runtime-logs', limit, category),
   exportDiagnostics: () => ipcRenderer.invoke('home:export-diagnostics'),
   resetSettings: () => ipcRenderer.invoke('home:reset-settings'),
   exportProfile: () => ipcRenderer.invoke('home:export-profile'),

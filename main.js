@@ -965,7 +965,8 @@ function buildUpdateOptions() {
     autoInstallOnQuit: () => store.getAutoInstallOnQuit(),
     notifyAvailable: notifyUpdateAvailable,
     playUpdateDoneSound,
-    recordAudit: (event, detail) => store.recordAudit(event, detail)
+    recordAudit: (event, detail) => store.recordAudit(event, detail),
+    recordLog: (event, payload) => store.recordRuntimeLog('update', event, payload)
   };
 }
 
@@ -1602,6 +1603,7 @@ async function exportDiagnosticsFile() {
     keyboardLockEnabled: typeof exam.keyboardLockEnabled === 'boolean' ? exam.keyboardLockEnabled : null
   }));
   const logs = store.listAuditLogs(200);
+  const runtimeLogs = store.listRuntimeLogs(200);
 
   const lines = [
     '创新队考试系统诊断信息',
@@ -1618,6 +1620,13 @@ async function exportDiagnosticsFile() {
     '',
     '【考试列表】',
     JSON.stringify(examsSummary, null, 2),
+    '',
+    `【更新与启动日志（${runtimeLogs.length} 条）】`,
+    ...runtimeLogs.map((entry) => {
+      const time = entry.time ? new Date(entry.time).toLocaleString('zh-CN', { hour12: false }) : '-';
+      const category = entry.category === 'startup' ? '启动' : '更新';
+      return `[${time}] [${category}][${entry.level}] ${entry.event} ${entry.message} ${JSON.stringify(entry.detail || {})}`;
+    }),
     '',
     `【最近操作日志（${logs.length} 条）】`,
     ...logs.map((entry) => {
@@ -1715,6 +1724,28 @@ function parseCliOptions(argv) {
   }
 
   return result;
+}
+
+// 记录启动参数应用结果，便于「更新与启动日志」面板排查批处理/快捷方式启动问题
+function recordStartupCli(cli, source, error) {
+  const applied = [];
+  if (cli && cli.resetSettings) applied.push('--reset-settings');
+  if (cli && cli.profile) applied.push('--profile');
+  if (cli && cli.exam) applied.push('--exam');
+  if (!applied.length && !error) {
+    return;
+  }
+
+  store.recordRuntimeLog('startup', 'startup-cli', {
+    level: error ? 'error' : 'success',
+    message: error ? `启动参数处理失败：${error}` : `已应用启动参数：${applied.join(' ')}`,
+    detail: {
+      source,
+      args: applied.join(' '),
+      exam: cli && cli.exam ? cli.exam : '',
+      profile: cli && cli.profile ? path.basename(cli.profile) : ''
+    }
+  });
 }
 
 // 从命令行参数中提取第一个有效的 .cxdkh 文件路径
@@ -2025,6 +2056,10 @@ function registerIpcHandlers() {
 
   handleHome('home:list-audit-logs', (_event, limit) => store.listAuditLogs(limit));
 
+  handleHome('home:list-runtime-logs', (_event, limit, category) =>
+    store.listRuntimeLogs(limit, category)
+  );
+
   handleHome('home:export-diagnostics', () => exportDiagnosticsFile());
 
   handleHome('home:set-theme', (_event, theme) => {
@@ -2190,13 +2225,21 @@ function handleSecondInstance(_event, argv) {
 
   if (cli.exam) {
     // 桌面快捷方式/命令行 --exam：直接进入指定考试
+    let cliError = '';
     if (cli.resetSettings) {
-      store.resetSettings();
+      const resetResult = store.resetSettings();
       store.recordAudit('settings-reset', { source: 'cli' });
+      if (!resetResult || !resetResult.ok) {
+        cliError = resetResult && resetResult.error ? resetResult.error : '恢复默认设置失败';
+      }
     }
     if (cli.profile) {
-      importProfileFileSilent(cli.profile);
+      const importResult = importProfileFileSilent(cli.profile);
+      if (!importResult || !importResult.ok) {
+        cliError = importResult && importResult.error ? importResult.error : '无法导入配置方案';
+      }
     }
+    recordStartupCli(cli, 'second-instance', cliError);
     if (cli.resetSettings || cli.profile) {
       applyRuntimeSettings();
       scheduleAutoUpdateCheck();
@@ -2230,6 +2273,7 @@ function handleSecondInstance(_event, argv) {
         cliError = importResult && importResult.error ? importResult.error : '无法导入配置方案';
       }
     }
+    recordStartupCli(cli, 'second-instance', cliError);
     applyRuntimeSettings();
     scheduleAutoUpdateCheck();
     showHomeWindow();
@@ -2261,6 +2305,19 @@ if (ensureAdministrator()) {
         configureSessionPermissions();
         registerIpcHandlers();
         store.recordAudit('app-start', { version: app.getVersion() });
+        store.recordRuntimeLog('startup', 'app-start', {
+          level: 'info',
+          message: `启动应用 v${app.getVersion()}`,
+          detail: {
+            version: app.getVersion(),
+            electron: process.versions.electron,
+            platform: `${process.platform} ${process.arch}`,
+            dev: isDefaultAppLaunch(),
+            elevated: process.argv.includes(ELEVATED_FLAG),
+            startMinimized: store.getStartMinimized(),
+            dataDir: app.getPath('userData')
+          }
+        });
         // 每天首次启动自动备份一次数据
         store.backupIfNeeded();
 
@@ -2279,6 +2336,7 @@ if (ensureAdministrator()) {
             startupCliError = importResult && importResult.error ? importResult.error : '无法导入配置方案';
           }
         }
+        recordStartupCli(initialCliOptions, 'launch', startupCliError);
 
         nativeTheme.themeSource = store.getTheme();
         // 主题跟随系统时，系统深浅色切换需要同步主窗口底色
@@ -2297,6 +2355,15 @@ if (ensureAdministrator()) {
           (store.getStartMinimized() && Boolean(appTray) && !pendingExamFile) ||
           Boolean(initialCliOptions.exam);
         createHomeWindow({ showOnReady: !hideOnStart });
+        store.recordRuntimeLog('startup', 'app-ready', {
+          level: 'info',
+          message: '主界面已就绪',
+          detail: {
+            minimized: hideOnStart,
+            updateCheckMode: store.getUpdateCheckMode(),
+            exam: initialCliOptions.exam || ''
+          }
+        });
         // 启动参数带入的配置文件：等主界面显示后再导入（E2E 由测试钩子显式触发）
         if (pendingExamFile && !E2E_MODE) {
           queueExamFile(pendingExamFile);
@@ -2323,7 +2390,12 @@ if (ensureAdministrator()) {
         }
       })
       .catch((err) => {
-        console.warn('[main] 启动初始化失败：', err && err.message ? err.message : err);
+        const detail = err && err.message ? err.message : String(err);
+        console.warn('[main] 启动初始化失败：', detail);
+        store.recordRuntimeLog('startup', 'startup-failed', {
+          level: 'error',
+          message: '启动初始化失败：' + detail
+        });
       });
   }
 }

@@ -821,6 +821,58 @@ test('网络错误诊断区分 DNS、证书、代理、超时与连接被拒绝'
   expect(await checkUrlReachable('ftp://example.com/')).toMatchObject({ ok: false, kind: 'invalid' });
 });
 
+test('更新与启动日志写入、清洗、筛选与轮转', () => {
+  expect(store.listRuntimeLogs()).toEqual([]);
+
+  store.recordRuntimeLog('startup', 'app-start', {
+    level: 'info',
+    message: '启动应用 v2.2.0',
+    detail: { version: '2.2.0', elevated: false, extra: { nested: true } }
+  });
+  store.recordRuntimeLog('update', 'check-failed', {
+    level: 'error',
+    message: '检查更新失败：无法获取更新配置',
+    detail: { trigger: 'manual', server: 'http://127.0.0.1:1', count: 2, bad: undefined }
+  });
+  store.recordRuntimeLog('unknown-category', 'app-ready', { level: 'weird', message: '主界面已就绪' });
+
+  const all = store.listRuntimeLogs(10);
+  expect(all).toHaveLength(3);
+  expect(all[0]).toMatchObject({
+    category: 'update',
+    event: 'app-ready',
+    level: 'info',
+    message: '主界面已就绪'
+  });
+  expect(all[1]).toMatchObject({
+    category: 'update',
+    event: 'check-failed',
+    level: 'error',
+    message: '检查更新失败：无法获取更新配置',
+    detail: { trigger: 'manual', server: 'http://127.0.0.1:1', count: 2 }
+  });
+  // 嵌套对象与 undefined 字段不写入日志
+  expect(all[2].detail).toEqual({ version: '2.2.0', elevated: false });
+
+  expect(store.listRuntimeLogs(10, 'startup')).toHaveLength(1);
+  expect(store.listRuntimeLogs(10, 'update')).toHaveLength(2);
+  expect(store.listRuntimeLogs(10, 'other')).toHaveLength(3);
+  expect(store.listRuntimeLogs(1)).toHaveLength(1);
+  expect(fs.existsSync(path.join(dataDir, 'logs', 'runtime.log'))).toBe(true);
+
+  for (let i = 0; i < 4000; i += 1) {
+    store.recordRuntimeLog('update', 'download-start', {
+      level: 'info',
+      message: `开始下载 v2.2.${i}，用于验证日志轮转不会无限增长`
+    });
+  }
+  const logPath = path.join(dataDir, 'logs', 'runtime.log');
+  expect(fs.statSync(logPath).size).toBeLessThan(300 * 1024);
+  const lines = fs.readFileSync(logPath, 'utf8').split(/\r?\n/).filter(Boolean);
+  expect(lines.length).toBeLessThanOrEqual(2500);
+  expect(store.listRuntimeLogs(500).length).toBeLessThanOrEqual(500);
+});
+
 test('审计日志按 JSONL 写入并可倒序读取', () => {
   expect(store.listAuditLogs()).toEqual([]);
   store.recordAudit('exam-start', { examId: 'x', source: 'test' });

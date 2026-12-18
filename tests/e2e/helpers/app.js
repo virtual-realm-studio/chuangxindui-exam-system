@@ -48,7 +48,8 @@ async function launchApp(options = {}) {
     EXAM_E2E: '1',
     EXAM_ALLOW_REMOTE_DEBUG: '1',
     EXAM_DATA_DIR: dataDir,
-    EXAM_SHORTCUT_DIR: path.join(dataDir, 'desktop')
+    EXAM_SHORTCUT_DIR: path.join(dataDir, 'desktop'),
+    ...(options.env || {})
   };
   delete env.EXAM_FORCE_ELEVATION;
   delete env.EXAM_SIMULATE_ELEVATION_FAIL;

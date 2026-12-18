@@ -20,6 +20,12 @@ const BACKUP_PATTERN = /^data-\d{8}-\d{6}-\d{3}(?:-\d+)?\.json$/;
 const LOG_DIR = 'logs';
 const AUDIT_LOG_FILE = 'audit.log';
 const AUDIT_LOG_MAX_BYTES = 512 * 1024;
+// 更新与启动日志：独立于审计日志，供设置页「更新与启动日志」面板读取
+const RUNTIME_LOG_FILE = 'runtime.log';
+const RUNTIME_LOG_MAX_BYTES = 256 * 1024;
+const RUNTIME_LOG_KEEP_LINES = 500;
+const RUNTIME_LOG_CATEGORIES = ['update', 'startup'];
+const RUNTIME_LOG_LEVELS = ['info', 'success', 'warn', 'error'];
 const PROFILE_FORMAT = 'cxdprofile';
 const PROFILE_VERSION = 1;
 const GROUP_MAX = 30;
@@ -1081,6 +1087,100 @@ function listAuditLogs(limit) {
   }
 }
 
+/* =========================================================
+   更新与启动日志（运行时日志）
+   ========================================================= */
+
+function runtimeLogFile() {
+  return path.join(dataDir(), LOG_DIR, RUNTIME_LOG_FILE);
+}
+
+// 仅保留可读的浅层字段，避免把异常对象或超长文本写进日志
+function sanitizeLogDetail(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+
+  const result = {};
+  Object.keys(raw).slice(0, 12).forEach((key) => {
+    const value = raw[key];
+    if (value === null || typeof value === 'boolean') {
+      result[key] = value;
+    } else if (typeof value === 'number' && Number.isFinite(value)) {
+      result[key] = value;
+    } else if (typeof value === 'string') {
+      const text = value.trim();
+      if (text) result[key] = sanitizeText(text, 200);
+    }
+  });
+  return result;
+}
+
+// 记录一条更新/启动日志：category 为 update 或 startup，失败原因写入 message 与 detail
+function recordRuntimeLog(category, event, payload) {
+  try {
+    const file = runtimeLogFile();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const source = payload && typeof payload === 'object' ? payload : {};
+    const entry = {
+      time: Date.now(),
+      category: RUNTIME_LOG_CATEGORIES.includes(category) ? category : 'update',
+      event: sanitizeText(String(event || ''), 60) || 'unknown',
+      level: RUNTIME_LOG_LEVELS.includes(source.level) ? source.level : 'info',
+      message: sanitizeText(source.message, 300),
+      detail: sanitizeLogDetail(source.detail)
+    };
+    fs.appendFileSync(file, JSON.stringify(entry) + '\n', 'utf8');
+
+    try {
+      if (fs.statSync(file).size > RUNTIME_LOG_MAX_BYTES) {
+        const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/).filter(Boolean).slice(-RUNTIME_LOG_KEEP_LINES);
+        fs.writeFileSync(file, lines.join('\n') + '\n', 'utf8');
+      }
+    } catch (err) {
+      // 日志轮转失败忽略
+    }
+  } catch (err) {
+    console.warn('[store] 写入更新与启动日志失败：', err && err.message ? err.message : err);
+  }
+}
+
+// 倒序读取更新/启动日志；category 为空时返回全部类别
+function listRuntimeLogs(limit, category) {
+  const max = Number.isFinite(Number(limit))
+    ? Math.min(500, Math.max(1, Math.floor(Number(limit))))
+    : 100;
+  const filter = RUNTIME_LOG_CATEGORIES.includes(category) ? category : '';
+
+  try {
+    const lines = fs.readFileSync(runtimeLogFile(), 'utf8').split(/\r?\n/).filter(Boolean);
+    const result = [];
+    for (let i = lines.length - 1; i >= 0 && result.length < max; i -= 1) {
+      try {
+        const entry = JSON.parse(lines[i]);
+        if (!entry || typeof entry !== 'object' || typeof entry.event !== 'string') {
+          continue;
+        }
+        const entryCategory = RUNTIME_LOG_CATEGORIES.includes(entry.category) ? entry.category : 'update';
+        if (filter && entryCategory !== filter) {
+          continue;
+        }
+        result.push({
+          time: Number(entry.time) || 0,
+          category: entryCategory,
+          event: entry.event,
+          level: RUNTIME_LOG_LEVELS.includes(entry.level) ? entry.level : 'info',
+          message: typeof entry.message === 'string' ? entry.message : '',
+          detail: entry.detail && typeof entry.detail === 'object' ? entry.detail : {}
+        });
+      } catch (err) {
+        // 忽略损坏的单行日志
+      }
+    }
+    return result;
+  } catch (err) {
+    return [];
+  }
+}
+
 // URL 归一化仅用于冲突判断；非法地址退回 trim 后的原始字符串
 function normalizeUrl(value) {
   const text = typeof value === 'string' ? value.trim() : '';
@@ -1575,6 +1675,8 @@ module.exports = {
   importExamsBulk,
   recordAudit,
   listAuditLogs,
+  recordRuntimeLog,
+  listRuntimeLogs,
   buildExportPayload,
   parseExamFile,
   findConflict,

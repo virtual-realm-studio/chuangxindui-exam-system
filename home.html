@@ -486,6 +486,16 @@
                 </button>
               </div>
             </section>
+
+            <section class="setting-card">
+              <div class="setting-meta">
+                <h3>更新与启动日志</h3>
+                <p>查看最近的更新检查、下载、安装结果与启动记录；失败时显示具体错误原因，便于排查更新与批处理启动问题。</p>
+              </div>
+              <div class="setting-control">
+                <button type="button" class="btn btn-secondary" id="btnOpenRuntimeLogs">查看更新与启动日志</button>
+              </div>
+            </section>
           </section>
 
           <section class="settings-group">
@@ -767,6 +777,32 @@
       <p class="backup-empty" id="auditEmpty" hidden>暂无日志</p>
       <div class="modal-foot">
         <button type="button" class="btn btn-secondary" id="btnAuditClose">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-layer" id="runtimeLogModal" hidden>
+    <div class="modal-backdrop" data-close="runtime-log"></div>
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="runtimeLogTitle">
+      <div class="modal-head">
+        <h3 class="modal-title" id="runtimeLogTitle">更新与启动日志</h3>
+        <button type="button" class="icon-btn" data-close="runtime-log" aria-label="关闭" title="关闭">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true">
+            <path d="M6 6l12 12"></path>
+            <path d="M18 6L6 18"></path>
+          </svg>
+        </button>
+      </div>
+      <div class="segmented runtime-log-filter" id="runtimeLogFilter" role="group" aria-label="日志类别">
+        <button type="button" class="segment is-active" id="runtimeLogAll" data-log-category="" aria-pressed="true"><span>全部</span></button>
+        <button type="button" class="segment" id="runtimeLogUpdate" data-log-category="update" aria-pressed="false"><span>更新</span></button>
+        <button type="button" class="segment" id="runtimeLogStartup" data-log-category="startup" aria-pressed="false"><span>启动</span></button>
+      </div>
+      <p class="backup-desc">显示最近的更新检查、下载、安装与启动记录，倒序排列。</p>
+      <div class="audit-list runtime-log-list" id="runtimeLogList"></div>
+      <p class="backup-empty" id="runtimeLogEmpty" hidden>暂无日志</p>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-secondary" id="btnRuntimeLogClose">关闭</button>
       </div>
     </div>
   </div>

@@ -108,6 +108,9 @@
     backupList: [],
     resetSubmitting: false,
     profileBusy: false,
+    runtimeLogs: [],
+    runtimeLogCategory: '',
+    runtimeLogLoading: false,
     lastFocused: null
   };
 
@@ -259,6 +262,15 @@
       'auditList',
       'auditEmpty',
       'btnAuditClose',
+      'btnOpenRuntimeLogs',
+      'runtimeLogModal',
+      'runtimeLogList',
+      'runtimeLogEmpty',
+      'runtimeLogFilter',
+      'runtimeLogAll',
+      'runtimeLogUpdate',
+      'runtimeLogStartup',
+      'btnRuntimeLogClose',
       'updateVersion',
       'updateResult',
       'btnCheckUpdate',
@@ -963,6 +975,7 @@
       dom.btnImportExam,
       dom.btnImportBatch,
       dom.btnOpenAuditLogs,
+      dom.btnOpenRuntimeLogs,
       dom.btnExportDiagnostics,
       dom.btnAbout,
       dom.btnCheckUpdate
@@ -2484,6 +2497,192 @@
     hideModal(dom.auditModal);
   }
 
+  /* =========================================================
+     更新与启动日志
+     ========================================================= */
+
+  var RUNTIME_LOG_EVENT_LABELS = {
+    'app-start': '启动应用',
+    'app-ready': '主界面就绪',
+    'startup-cli': '应用启动参数',
+    'startup-failed': '启动失败',
+    'check-skipped': '跳过更新检查',
+    'check-blocked': '更新检查被跳过',
+    'check-failed': '检查更新失败',
+    'check-latest': '已是最新版本',
+    'check-available': '发现新版本',
+    'download-start': '开始下载更新',
+    'download-retry': '重试下载更新',
+    'download-done': '更新下载完成',
+    'download-cancelled': '取消下载更新',
+    'download-failed': '更新下载失败',
+    'download-aborted': '下载前复核未发现更新',
+    'install-on-quit-armed': '退出时自动安装已就绪',
+    'install-later': '稍后安装更新',
+    'install-start': '开始安装更新',
+    'install-skipped': '未执行安装',
+    'install-failed': '安装更新失败',
+    'install-timeout': '安装启动超时'
+  };
+
+  var RUNTIME_LOG_LEVEL_LABELS = {
+    info: '信息',
+    success: '成功',
+    warn: '警告',
+    error: '失败'
+  };
+
+  function runtimeLogEventLabel(event) {
+    if (typeof event !== 'string' || !event) {
+      return '未知记录';
+    }
+    return RUNTIME_LOG_EVENT_LABELS[event] || event;
+  }
+
+  function runtimeLogCategoryLabel(category) {
+    return category === 'startup' ? '启动' : '更新';
+  }
+
+  function renderRuntimeLogs() {
+    if (!dom.runtimeLogList) {
+      return;
+    }
+
+    var category = state.runtimeLogCategory;
+    var list = state.runtimeLogs.filter(function (entry) {
+      if (!entry || typeof entry !== 'object') {
+        return false;
+      }
+      return !category || entry.category === category;
+    });
+
+    dom.runtimeLogList.replaceChildren();
+    var frag = document.createDocumentFragment();
+
+    list.forEach(function (entry) {
+      var item = document.createElement('div');
+      item.className = 'audit-item runtime-log-item';
+      item.dataset.level = entry.level || 'info';
+      item.dataset.category = entry.category || 'update';
+
+      var head = document.createElement('div');
+      head.className = 'audit-head';
+
+      var event = document.createElement('span');
+      event.className = 'audit-event';
+      event.textContent = runtimeLogEventLabel(entry.event);
+
+      var meta = document.createElement('span');
+      meta.className = 'runtime-log-meta';
+
+      var categoryChip = document.createElement('span');
+      categoryChip.className = entry.category === 'startup' ? 'tag-chip' : 'tag-chip is-group';
+      categoryChip.textContent = runtimeLogCategoryLabel(entry.category);
+      meta.appendChild(categoryChip);
+
+      var levelChip = document.createElement('span');
+      levelChip.className = 'runtime-log-level';
+      levelChip.dataset.level = entry.level || 'info';
+      levelChip.textContent = RUNTIME_LOG_LEVEL_LABELS[entry.level] || '信息';
+      meta.appendChild(levelChip);
+
+      var time = document.createElement('span');
+      time.className = 'audit-time';
+      time.textContent = formatAuditTime(entry.time);
+      meta.appendChild(time);
+
+      head.appendChild(event);
+      head.appendChild(meta);
+      item.appendChild(head);
+
+      if (entry.message) {
+        var message = document.createElement('p');
+        message.className = 'runtime-log-message';
+        message.textContent = entry.message;
+        item.appendChild(message);
+      }
+
+      var detailText = formatAuditDetail(entry.detail);
+      if (detailText) {
+        var detail = document.createElement('div');
+        detail.className = 'audit-detail';
+        detail.textContent = detailText;
+        item.appendChild(detail);
+      }
+
+      frag.appendChild(item);
+    });
+
+    dom.runtimeLogList.appendChild(frag);
+    dom.runtimeLogList.hidden = list.length === 0;
+    if (dom.runtimeLogEmpty) {
+      dom.runtimeLogEmpty.hidden = list.length > 0;
+      dom.runtimeLogEmpty.textContent = state.runtimeLogs.length
+        ? '该类别暂无日志'
+        : '暂无日志';
+    }
+  }
+
+  function loadRuntimeLogs() {
+    if (!api || typeof api.listRuntimeLogs !== 'function') {
+      state.runtimeLogs = [];
+      renderRuntimeLogs();
+      return Promise.resolve();
+    }
+
+    state.runtimeLogLoading = true;
+    return Promise.resolve()
+      .then(function () {
+        return api.listRuntimeLogs(200);
+      })
+      .then(function (list) {
+        state.runtimeLogs = Array.isArray(list) ? list : [];
+        if (dom.runtimeLogModal && !dom.runtimeLogModal.hidden) {
+          renderRuntimeLogs();
+        }
+      })
+      .catch(function () {
+        state.runtimeLogs = [];
+        if (dom.runtimeLogModal && !dom.runtimeLogModal.hidden) {
+          renderRuntimeLogs();
+          toast('读取更新与启动日志失败，请重试', 'error');
+        }
+      })
+      .then(function () {
+        state.runtimeLogLoading = false;
+      });
+  }
+
+  function openRuntimeLogModal() {
+    if (!dom.runtimeLogModal) {
+      return;
+    }
+    showModal(dom.runtimeLogModal, dom.btnRuntimeLogClose);
+    if (dom.runtimeLogList) {
+      dom.runtimeLogList.replaceChildren();
+      dom.runtimeLogList.hidden = false;
+    }
+    if (dom.runtimeLogEmpty) {
+      dom.runtimeLogEmpty.hidden = true;
+    }
+    setRuntimeLogCategory('');
+    loadRuntimeLogs();
+  }
+
+  function closeRuntimeLogModal() {
+    hideModal(dom.runtimeLogModal);
+  }
+
+  function setRuntimeLogCategory(category) {
+    state.runtimeLogCategory = category === 'update' || category === 'startup' ? category : '';
+    setSegmentedActive(
+      [dom.runtimeLogAll, dom.runtimeLogUpdate, dom.runtimeLogStartup],
+      'logCategory',
+      state.runtimeLogCategory
+    );
+    renderRuntimeLogs();
+  }
+
   function handleExportDiagnostics() {
     if (state.diagnosticsBusy) {
       return;
@@ -3090,6 +3289,23 @@
     if (dom.btnOpenAuditLogs) {
       dom.btnOpenAuditLogs.addEventListener('click', openAuditModal);
     }
+    if (dom.btnOpenRuntimeLogs) {
+      dom.btnOpenRuntimeLogs.addEventListener('click', openRuntimeLogModal);
+    }
+    if (dom.btnRuntimeLogClose) {
+      dom.btnRuntimeLogClose.addEventListener('click', closeRuntimeLogModal);
+    }
+    if (dom.runtimeLogModal) {
+      dom.runtimeLogModal.addEventListener('click', function (event) {
+        var closer = closestElement(event.target, '[data-close]');
+        if (closer && closer.dataset.close === 'runtime-log') {
+          closeRuntimeLogModal();
+        }
+      });
+    }
+    bindSegmented(dom.runtimeLogFilter, '[data-log-category]', function (btn) {
+      setRuntimeLogCategory(btn.dataset.logCategory);
+    });
     if (dom.btnAuditClose) {
       dom.btnAuditClose.addEventListener('click', closeAuditModal);
     }
@@ -3394,6 +3610,8 @@
         closeSecurityModal(false);
       } else if (layer === dom.auditModal) {
         closeAuditModal();
+      } else if (layer === dom.runtimeLogModal) {
+        closeRuntimeLogModal();
       } else if (layer === dom.formModal) {
         closeForm();
       } else if (layer === dom.confirmModal) {
@@ -3439,6 +3657,9 @@
     }
     if (dom.auditModal && !dom.auditModal.hidden) {
       return dom.auditModal;
+    }
+    if (dom.runtimeLogModal && !dom.runtimeLogModal.hidden) {
+      return dom.runtimeLogModal;
     }
     if (dom.formModal && !dom.formModal.hidden) {
       return dom.formModal;
@@ -4122,6 +4343,9 @@
       .then(function (res) {
         var feedback = buildUpdateMessage(res);
         showUpdateResult(feedback.text, feedback.kind);
+        if (dom.runtimeLogModal && !dom.runtimeLogModal.hidden) {
+          loadRuntimeLogs();
+        }
       })
       .catch(function () {
         showUpdateResult('检测更新失败，请稍后重试', 'error');

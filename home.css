@@ -1718,6 +1718,65 @@ html[data-density="compact"] .settings-group {
   word-break: break-all;
 }
 
+/* ---------- 更新与启动日志 ---------- */
+.runtime-log-filter {
+  margin-bottom: 10px;
+}
+
+.runtime-log-list {
+  max-height: 420px;
+}
+
+.runtime-log-meta {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.runtime-log-level {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--text-muted);
+}
+
+.runtime-log-level[data-level="success"] {
+  border-color: var(--success);
+  color: var(--success);
+}
+
+.runtime-log-level[data-level="warn"] {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
+.runtime-log-level[data-level="error"] {
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.runtime-log-item[data-level="error"] {
+  border-color: var(--danger-border);
+}
+
+.runtime-log-message {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.runtime-log-item[data-level="error"] .runtime-log-message {
+  color: var(--danger);
+}
+
 /* ---------- 响应式 ---------- */
 @media (max-width: 720px) {
   .exam-grid {
