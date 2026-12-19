@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { spawnSync } = require('child_process');
 const { test, expect } = require('@playwright/test');
 
 const {
@@ -91,12 +92,35 @@ async function killAppAbnormally(target) {
     };
     child.once('exit', finish);
     try {
-      child.kill('SIGKILL');
+      if (process.platform === 'win32') {
+        // Windows 下同时结束主进程与 Chromium 子进程，避免残留句柄占用单实例锁与缓存
+        spawnSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], {
+          windowsHide: true,
+          timeout: 10000
+        });
+      } else {
+        child.kill('SIGKILL');
+      }
     } catch (err) {
       finish();
     }
-    setTimeout(finish, 5000);
+    setTimeout(finish, 8000);
   });
+  // 等待系统回收进程句柄与文件锁
+  await new Promise((resolve) => setTimeout(resolve, 800));
+}
+
+async function launchAppWithRetry(options, attempts = 5) {
+  let lastError = null;
+  for (let i = 0; i < attempts; i += 1) {
+    try {
+      return await launchApp(options);
+    } catch (err) {
+      lastError = err;
+      await new Promise((resolve) => setTimeout(resolve, 1000 * (i + 1)));
+    }
+  }
+  throw lastError;
 }
 
 function examStates() {
@@ -374,7 +398,7 @@ test.describe('2.3.0 客户端 MVP', () => {
     app = null;
     page = null;
 
-    const relaunched = await launchApp({ dataDir });
+    const relaunched = await launchAppWithRetry({ dataDir });
     app = relaunched.app;
     page = relaunched.page;
 
@@ -421,7 +445,8 @@ test.describe('2.3.0 客户端 MVP', () => {
 
     await closeApp(app);
     app = null;
-    const afterClean = await launchApp({ dataDir });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const afterClean = await launchAppWithRetry({ dataDir });
     app = afterClean.app;
     page = afterClean.page;
     await page.waitForTimeout(800);
