@@ -813,6 +813,131 @@ test.describe('主界面与设置页动效', () => {
     await expect(page.locator('#viewHome')).toBeVisible();
     await expectNoCardEntrance(page, 2);
   });
+
+  test('设置页各类开关切换后不产生整页滚动漂移、分组完整且搜索过滤正常', async () => {
+    const pageErrors = [];
+    const onPageError = (err) => pageErrors.push(err.message);
+    page.on('pageerror', onPageError);
+
+    await page.click('#btnSettings');
+    await expect(page.locator('#viewSettings')).toBeVisible();
+    await page.waitForTimeout(300);
+
+    const snapshot = () =>
+      page.evaluate(() => {
+        const view = document.getElementById('viewSettings');
+        const body = document.getElementById('settingsBody');
+        const topbar = document.querySelector('.topbar');
+        const groups = Array.from(view.querySelectorAll('.settings-group'));
+        const cards = Array.from(view.querySelectorAll('.setting-card'));
+        return {
+          winX: window.scrollX,
+          winY: window.scrollY,
+          docTop: document.documentElement.scrollTop,
+          docScrollHeight: document.documentElement.scrollHeight,
+          innerHeight: window.innerHeight,
+          viewTop: view.scrollTop,
+          viewOffset: view.getBoundingClientRect().top,
+          topbarBottom: topbar.getBoundingClientRect().bottom,
+          viewTransform: getComputedStyle(view).transform,
+          bodyTransform: getComputedStyle(body).transform,
+          groupCount: groups.length,
+          hiddenGroups: groups.filter((group) => group.hidden || getComputedStyle(group).display === 'none').length,
+          collapsedGroups: groups.filter((group) => group.getBoundingClientRect().height <= 0).length,
+          visibleCards: cards.filter((card) => !card.hidden).length,
+          settingsEmptyHidden: document.getElementById('settingsEmpty').hidden,
+          leftoverAnimated: view.querySelectorAll('.is-intro, .is-reveal').length
+        };
+      });
+
+    const initial = await snapshot();
+    expect(initial.groupCount).toBe(8);
+    expect(initial.hiddenGroups).toBe(0);
+    expect(initial.visibleCards).toBe(17);
+
+    const labels = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('#viewSettings .switch-row')).map((row) =>
+        row.textContent.trim()
+      )
+    );
+    expect(labels).toHaveLength(17);
+
+    for (const label of labels) {
+      const row = page.locator('#viewSettings .switch-row').filter({ hasText: label }).first();
+      await row.scrollIntoViewIfNeeded();
+      const before = await snapshot();
+      const beforeChecked = await row.locator('input[type="checkbox"]').isChecked();
+      await row.click();
+
+      const securityVisible = await page
+        .locator('#securityModal')
+        .evaluate((layer) => !layer.hidden)
+        .catch(() => false);
+      if (securityVisible) {
+        await page.click('#btnSecurityOk');
+        await expect(page.locator('#securityModal')).toBeHidden();
+      }
+      await expect.poll(() => row.locator('input[type="checkbox"]').isChecked()).toBe(!beforeChecked);
+      await page.waitForTimeout(60);
+
+      const after = await snapshot();
+      expect(after.winY, `切换「${label}」后整页不应滚动`).toBe(0);
+      expect(after.winX).toBe(0);
+      expect(after.docTop).toBe(0);
+      expect(
+        after.docScrollHeight,
+        `切换「${label}」后文档不应出现整页纵向溢出`
+      ).toBeLessThanOrEqual(after.innerHeight + 1);
+      expect(after.viewTransform, `切换「${label}」后视图不应残留 transform`).toBe('none');
+      expect(after.bodyTransform).toBe('none');
+      expect(
+        Math.abs(after.viewOffset - after.topbarBottom),
+        `切换「${label}」后视图仍应紧贴顶栏`
+      ).toBeLessThanOrEqual(1);
+      expect(after.groupCount).toBe(8);
+      expect(after.hiddenGroups, `切换「${label}」后设置分组不应被隐藏`).toBe(0);
+      expect(after.collapsedGroups, `切换「${label}」后设置分组不应折叠`).toBe(0);
+      expect(after.visibleCards).toBe(17);
+      expect(after.settingsEmptyHidden).toBe(true);
+      if (label !== '紧凑布局' && label !== '高对比度') {
+        expect(
+          Math.abs(after.viewTop - before.viewTop),
+          `切换「${label}」后设置页滚动位置不应跳动`
+        ).toBeLessThanOrEqual(1);
+      }
+    }
+
+    await page.fill('#settingsSearch', '托盘');
+    await page.waitForTimeout(60);
+    await expect(
+      page.locator('.setting-card').filter({ has: page.locator('#trayOpenApp') })
+    ).toBeVisible();
+    await expect(
+      page.locator('.setting-card').filter({ has: page.locator('#themeLight') })
+    ).toBeHidden();
+    await expect(page.locator('.settings-group').filter({ hasText: '外观与显示' })).toBeHidden();
+    expect((await snapshot()).winY).toBe(0);
+
+    await page.fill('#settingsSearch', '不存在的设置项xyz');
+    await page.waitForTimeout(60);
+    await expect(page.locator('#settingsEmpty')).toBeVisible();
+    await expect(page.locator('.setting-card:visible')).toHaveCount(0);
+    expect((await snapshot()).winY).toBe(0);
+
+    await page.fill('#settingsSearch', '');
+    await page.waitForTimeout(300);
+    const restored = await snapshot();
+    expect(restored.winY).toBe(0);
+    expect(restored.groupCount).toBe(8);
+    expect(restored.hiddenGroups).toBe(0);
+    expect(restored.collapsedGroups).toBe(0);
+    expect(restored.visibleCards).toBe(17);
+    expect(restored.settingsEmptyHidden).toBe(true);
+    expect(restored.leftoverAnimated).toBe(0);
+    expect(pageErrors).toEqual([]);
+
+    page.off('pageerror', onPageError);
+  });
 });
 
 test('长列表 900×600 无横向滚动、跳过卡片入场、紧凑/高对比布局稳定且连续搜索不闪烁', async () => {
