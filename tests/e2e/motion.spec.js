@@ -9,7 +9,9 @@ const {
   removeDir,
   readData,
   launchApp,
-  closeApp
+  closeApp,
+  setOpenPath,
+  pushMessageResponses
 } = require('./helpers/app');
 
 function seedExams(dir, count) {
@@ -57,6 +59,33 @@ async function closeEverything() {
     removeDir(dataDir);
     dataDir = null;
   }
+}
+
+async function readCardEntranceState(targetPage) {
+  return targetPage.evaluate(() => {
+    const cards = Array.from(document.querySelectorAll('.exam-card'));
+    return {
+      cardCount: cards.length,
+      enterCount: document.querySelectorAll('.exam-card.card-enter').length,
+      cardInCount: cards.reduce(
+        (sum, node) => sum + node.getAnimations().filter((item) => item.animationName === 'card-in').length,
+        0
+      ),
+      minOpacity: cards.length
+        ? Math.min(...cards.map((node) => Number(getComputedStyle(node).opacity)))
+        : 1
+    };
+  });
+}
+
+async function expectNoCardEntrance(targetPage, expectedCount) {
+  const state = await readCardEntranceState(targetPage);
+  expect(state).toEqual({
+    cardCount: expectedCount,
+    enterCount: 0,
+    cardInCount: 0,
+    minOpacity: 1
+  });
 }
 
 test.describe('主界面与设置页动效', () => {
@@ -593,6 +622,18 @@ test.describe('主界面与设置页动效', () => {
     await page.locator('.exam-card:not(.is-builtin) [data-action="favorite"]').first().click();
     await expect(page.locator('.toast').last()).toContainText('已取消收藏');
     await expect.poll(() => readData(dataDir).exams.find((exam) => exam.id === 'motion-exam-2').favorite).toBe(false);
+    await page.waitForTimeout(40);
+    const favoriteMotion = await page.evaluate(() => ({
+      enterCount: document.querySelectorAll('.exam-card.card-enter').length,
+      animCount: Array.from(document.querySelectorAll('.exam-card')).reduce(
+        (sum, node) => sum + node.getAnimations().length,
+        0
+      ),
+      minOpacity: Math.min(
+        ...Array.from(document.querySelectorAll('.exam-card')).map((node) => Number(getComputedStyle(node).opacity))
+      )
+    }));
+    expect(favoriteMotion).toEqual({ enterCount: 0, animCount: 0, minOpacity: 1 });
   });
 
   test('收藏切换不应重播全部卡片入场动画', async () => {
@@ -609,6 +650,138 @@ test.describe('主界面与设置页动效', () => {
       )
     }));
     expect(state).toEqual({ enterCount: 0, animCount: 0, minOpacity: 1 });
+  });
+
+  test('刷新类操作不重播卡片入场动画', async () => {
+    // 1. 删除
+    await page.evaluate(() => {
+      const card = document.querySelector('.exam-card:not(.is-builtin)');
+      card.querySelector('[data-action="delete"]').click();
+    });
+    await expect(page.locator('#confirmModal')).toBeVisible();
+    await page.click('#btnConfirmOk');
+    await expect(page.locator('.toast').filter({ hasText: '已删除考试' }).last()).toBeVisible();
+    await expectNoCardEntrance(page, 6);
+
+    // 2. 新建
+    await page.click('#btnCreateExam');
+    await page.fill('#fieldName', '刷新新建考试');
+    await page.fill('#fieldUrl', 'https://refresh-new.example.com/');
+    await page.click('#btnFormSubmit');
+    await expect(page.locator('.toast').filter({ hasText: '已创建考试' }).last()).toBeVisible();
+    await expect(page.locator('.exam-card').filter({ hasText: '刷新新建考试' })).toBeVisible();
+    await expectNoCardEntrance(page, 7);
+
+    // 3. 编辑
+    await page.locator('[aria-label="编辑 刷新新建考试"]').click();
+    await page.fill('#fieldName', '刷新编辑考试');
+    await page.click('#btnFormSubmit');
+    await expect(page.locator('.toast').filter({ hasText: '已保存修改' }).last()).toBeVisible();
+    await expect(page.locator('.exam-card').filter({ hasText: '刷新编辑考试' })).toBeVisible();
+    await expectNoCardEntrance(page, 7);
+
+    // 4. 批量导入
+    const csvFile = path.join(dataDir, '动效批量导入.csv');
+    fs.writeFileSync(
+      csvFile,
+      '\uFEFF' +
+        [
+          '名称,网址,图标,分组,标签,须知,收藏',
+          '刷新批量一,https://refresh-batch-1.example.com/,,高二年级,数学,,',
+          '刷新批量二,https://refresh-batch-2.example.com/,,高三年级,英语,,'
+        ].join('\r\n'),
+      'utf8'
+    );
+    await setOpenPath(app, csvFile);
+    await pushMessageResponses(app, [0]);
+    await page.click('#btnImportBatch');
+    await expect(page.locator('.toast').filter({ hasText: '已批量导入 2 个考试' }).last()).toBeVisible();
+    await expectNoCardEntrance(page, 9);
+
+    // 5. 方案导入（设置页触发，回到主界面后也不应补播）
+    const profileFile = path.join(dataDir, '动效方案.cxdprofile');
+    fs.writeFileSync(
+      profileFile,
+      JSON.stringify(
+        {
+          format: 'cxdprofile',
+          version: 1,
+          app: '创新队考试系统',
+          settings: { theme: 'light', accentColor: 'blue', uiScale: 100 },
+          exams: [
+            { name: '方案动效一', url: 'https://profile-motion-1.example.com/', icon: '' },
+            { name: '方案动效二', url: 'https://profile-motion-2.example.com/', icon: '' }
+          ]
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+    await page.click('#btnSettings');
+    await expect(page.locator('#viewSettings')).toBeVisible();
+    await setOpenPath(app, profileFile);
+    await pushMessageResponses(app, [0]);
+    await page.click('#btnImportProfile');
+    await expect(page.locator('.toast').filter({ hasText: '已导入考试方案' }).last()).toBeVisible();
+    await expectNoCardEntrance(page, 3);
+    await page.click('#btnBack');
+    await expect(page.locator('#viewHome')).toBeVisible();
+    await expectNoCardEntrance(page, 3);
+
+    // 6. 恢复备份
+    const backupDir = path.join(dataDir, 'backups');
+    fs.mkdirSync(backupDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(backupDir, 'data-20990101-000000-000-0000.json'),
+      JSON.stringify(
+        {
+          version: 1,
+          theme: 'light',
+          accentColor: 'blue',
+          autoBackup: true,
+          closeBehavior: 'tray',
+          exams: [
+            {
+              id: 'backup-motion',
+              name: '备份刷新考试',
+              url: 'https://backup-motion.example.com/',
+              icon: '',
+              createdAt: 500
+            }
+          ]
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+    await page.click('#btnSettings');
+    await expect(page.locator('#viewSettings')).toBeVisible();
+    await page.click('#btnOpenBackups');
+    await expect(page.locator('#backupModal')).toBeVisible();
+    await expect(page.locator('#backupList .backup-item').first()).toBeVisible();
+    await pushMessageResponses(app, [0]);
+    await page.locator('#backupList .backup-item button').first().click();
+    await expect(page.locator('.toast').filter({ hasText: '已恢复备份' }).last()).toBeVisible();
+    await expect(page.locator('#backupModal')).toBeHidden();
+    await expectNoCardEntrance(page, 2);
+    await page.click('#btnBack');
+    await expect(page.locator('#viewHome')).toBeVisible();
+    await expectNoCardEntrance(page, 2);
+
+    // 7. 恢复默认设置（保留考试列表，但不应重播卡片入场）
+    await page.click('#btnSettings');
+    await expect(page.locator('#viewSettings')).toBeVisible();
+    await page.click('#btnResetSettings');
+    await expect(page.locator('#resetModal')).toBeVisible();
+    await page.click('#btnResetOk');
+    await expect(page.locator('.toast').filter({ hasText: '已恢复默认设置' }).last()).toBeVisible();
+    await expect(page.locator('#resetModal')).toBeHidden();
+    await expectNoCardEntrance(page, 2);
+    await page.click('#btnBack');
+    await expect(page.locator('#viewHome')).toBeVisible();
+    await expectNoCardEntrance(page, 2);
   });
 });
 
