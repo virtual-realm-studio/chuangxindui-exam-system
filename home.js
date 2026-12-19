@@ -111,11 +111,27 @@
     runtimeLogs: [],
     runtimeLogCategory: '',
     runtimeLogLoading: false,
-    lastFocused: null
+    lastFocused: null,
+    settingsIntroPlayed: false,
+    pendingGridViewAnim: false
   };
 
   var dom = {};
   var systemDarkQuery = null;
+  var reducedMotionQuery = null;
+  var gridViewAnimTimer = 0;
+  var settingsQuickTimer = 0;
+  var settingsRevealTimer = 0;
+  var lastSettingsSearchAt = 0;
+  var modalCloseStates = new WeakMap();
+  var modalReturnFocus = new WeakMap();
+
+  function prefersReducedMotion() {
+    if (!reducedMotionQuery && window.matchMedia) {
+      reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+    }
+    return Boolean(reducedMotionQuery && reducedMotionQuery.matches);
+  }
 
   /* =========================================================
      启动
@@ -128,6 +144,8 @@
     }
 
     systemDarkQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+    reducedMotionQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+    clearStaticIntro();
     if (systemDarkQuery) {
       var onSystemThemeChange = function () {
         state.systemAppearance = systemDarkQuery.matches ? 'dark' : 'light';
@@ -159,6 +177,24 @@
     subscribeThemeAppearance();
     subscribeRefreshState();
     refreshState();
+  }
+
+  function clearStaticIntro() {
+    var nodes = document.querySelectorAll('.topbar.is-intro, .toolbar.is-intro');
+    if (!nodes.length) {
+      return;
+    }
+    if (prefersReducedMotion()) {
+      Array.prototype.forEach.call(nodes, function (node) {
+        node.classList.remove('is-intro');
+      });
+      return;
+    }
+    window.setTimeout(function () {
+      Array.prototype.forEach.call(nodes, function (node) {
+        node.classList.remove('is-intro');
+      });
+    }, 240);
   }
 
   function cacheDom() {
@@ -570,7 +606,7 @@
     applyPatrolEnabled(snapshot.patrolEnabled);
     applyKeyboardLockEnabled(snapshot.keyboardLockEnabled);
     applyTrayAction(snapshot.trayAction);
-    applyExamView(snapshot.examView);
+    applyExamView(snapshot.examView, true);
     applyRememberWindow(snapshot.rememberWindow);
     applyLaunchOnBoot(snapshot.launchOnBoot);
     applyStartMinimized(snapshot.startMinimized);
@@ -585,7 +621,7 @@
     state.exams = normalizeExams(snapshot.exams);
     applyExamSort(snapshot.examSort);
     syncFilterOptions();
-    renderExams();
+    renderExams('refresh');
 
     if (!state.bootstrapped) {
       state.bootstrapped = true;
@@ -687,7 +723,8 @@
     return true;
   }
 
-  function renderExams() {
+  function renderExams(options) {
+    var mode = typeof options === 'string' ? options : options && options.mode ? options.mode : 'refresh';
     var frag = document.createDocumentFragment();
     var query = state.searchQuery ? state.searchQuery.toLowerCase() : '';
     var visible = [];
@@ -702,6 +739,7 @@
     }
 
     dom.examGrid.replaceChildren(frag);
+    applyCardEntrance(mode);
 
     var total = state.exams.length;
     var custom = 0;
@@ -747,6 +785,35 @@
       } else {
         dom.emptyTitle.textContent = '还没有自定义考试';
         dom.emptyDesc.textContent = '点击右上角「新建考试」添加考试网页。';
+      }
+    }
+  }
+
+  function applyCardEntrance(mode) {
+    if (!dom.examGrid || prefersReducedMotion()) {
+      return;
+    }
+    if (mode === 'search' || mode === 'drop' || mode === 'none') {
+      return;
+    }
+
+    var cards = dom.examGrid.children;
+    var count = cards.length;
+    // 控制同时动画节点数，避免一次刷新对大量卡片做动画
+    if (!count || count > 17) {
+      return;
+    }
+    // 视图切换时网格容器本身也在动画，保留节点预算
+    if (mode === 'view' && count > 16) {
+      return;
+    }
+
+    var stagger = count <= 12;
+    for (var i = 0; i < count; i += 1) {
+      var card = cards[i];
+      card.classList.add('card-enter');
+      if (stagger && i < 8) {
+        card.style.animationDelay = i * 20 + 'ms';
       }
     }
   }
@@ -1407,12 +1474,42 @@
     );
   }
 
-  function applyExamView(view) {
-    state.examView = view === 'list' ? 'list' : 'grid';
+  function applyExamView(view, silent) {
+    var next = view === 'list' ? 'list' : 'grid';
+    var grid = dom.examGrid;
+    var wasList = grid ? grid.classList.contains('is-list') : state.examView === 'list';
+    state.examView = next;
     setSegmentedActive([dom.viewGrid, dom.viewList], 'viewValue', state.examView);
-    if (dom.examGrid) {
-      dom.examGrid.classList.toggle('is-list', state.examView === 'list');
+    if (grid) {
+      grid.classList.toggle('is-list', state.examView === 'list');
     }
+    if (wasList !== (next === 'list') && !silent && state.bootstrapped) {
+      animateGridView();
+      renderExams('view');
+    }
+  }
+
+  function animateGridView() {
+    if (!dom.examGrid || prefersReducedMotion()) {
+      return;
+    }
+    if (dom.viewHome && dom.viewHome.hidden) {
+      state.pendingGridViewAnim = true;
+      return;
+    }
+    dom.examGrid.classList.remove('is-view-anim');
+    // 仅在切换列表/网格时重启动画，不在输入过程中触发
+    void dom.examGrid.offsetWidth;
+    dom.examGrid.classList.add('is-view-anim');
+    if (gridViewAnimTimer) {
+      window.clearTimeout(gridViewAnimTimer);
+    }
+    gridViewAnimTimer = window.setTimeout(function () {
+      gridViewAnimTimer = 0;
+      if (dom.examGrid) {
+        dom.examGrid.classList.remove('is-view-anim');
+      }
+    }, 240);
   }
 
   function applyRememberWindow(value) {
@@ -2249,7 +2346,7 @@
   function handleFilterChange() {
     state.filterGroup = dom.filterGroup ? dom.filterGroup.value : '';
     state.filterTag = dom.filterTag ? dom.filterTag.value : '';
-    renderExams();
+    renderExams('filter');
   }
 
   /* =========================================================
@@ -2416,6 +2513,18 @@
     }
   }
 
+  function applyListEntrance(container, selector) {
+    if (!container || prefersReducedMotion()) {
+      return;
+    }
+    var items = container.querySelectorAll(selector);
+    var limit = Math.min(items.length, 10);
+    for (var i = 0; i < limit; i += 1) {
+      items[i].classList.add('is-list-enter');
+      items[i].style.animationDelay = i * 15 + 'ms';
+    }
+  }
+
   function renderAuditList(list) {
     state.auditList = Array.isArray(list) ? list : [];
     if (!dom.auditList) {
@@ -2458,6 +2567,7 @@
     });
 
     dom.auditList.appendChild(frag);
+    applyListEntrance(dom.auditList, '.audit-item');
     dom.auditList.hidden = state.auditList.length === 0;
     if (dom.auditEmpty) {
       dom.auditEmpty.hidden = state.auditList.length > 0;
@@ -2623,6 +2733,7 @@
     });
 
     dom.runtimeLogList.appendChild(frag);
+    applyListEntrance(dom.runtimeLogList, '.audit-item');
     dom.runtimeLogList.hidden = list.length === 0;
     if (dom.runtimeLogEmpty) {
       dom.runtimeLogEmpty.hidden = list.length > 0;
@@ -2738,7 +2849,7 @@
 
   function handleExamSearch() {
     state.searchQuery = dom.examSearch ? dom.examSearch.value.trim() : '';
-    renderExams();
+    renderExams('search');
   }
 
   function clearExamSearch() {
@@ -2747,14 +2858,55 @@
       dom.examSearch.focus();
     }
     state.searchQuery = '';
-    renderExams();
+    renderExams('search');
   }
 
   function handleSettingsSearch() {
+    var now = Date.now();
+    var continuous = lastSettingsSearchAt > 0 && now - lastSettingsSearchAt < 260;
+    lastSettingsSearchAt = now;
     state.settingsQuery = dom.settingsSearch
       ? dom.settingsSearch.value.trim().toLowerCase()
       : '';
+    setSettingsQuickReveal(continuous);
     applySettingsSearch();
+  }
+
+  function setSettingsQuickReveal(quick) {
+    if (!dom.viewSettings) {
+      return;
+    }
+    if (settingsQuickTimer) {
+      window.clearTimeout(settingsQuickTimer);
+      settingsQuickTimer = 0;
+    }
+    if (!quick) {
+      dom.viewSettings.classList.remove('is-quick-reveal');
+      return;
+    }
+    dom.viewSettings.classList.add('is-quick-reveal');
+    settingsQuickTimer = window.setTimeout(function () {
+      settingsQuickTimer = 0;
+      if (dom.viewSettings) {
+        dom.viewSettings.classList.remove('is-quick-reveal');
+      }
+    }, 180);
+  }
+
+  function scheduleSettingsRevealCleanup() {
+    if (settingsRevealTimer) {
+      window.clearTimeout(settingsRevealTimer);
+    }
+    settingsRevealTimer = window.setTimeout(function () {
+      settingsRevealTimer = 0;
+      if (!dom.viewSettings) {
+        return;
+      }
+      var nodes = dom.viewSettings.querySelectorAll('.is-reveal');
+      Array.prototype.forEach.call(nodes, function (node) {
+        node.classList.remove('is-reveal');
+      });
+    }, 230);
   }
 
   function applySettingsSearch() {
@@ -2764,23 +2916,62 @@
     var query = state.settingsQuery;
     var groups = dom.viewSettings.querySelectorAll('.settings-group');
     var visible = 0;
+    var revealNodes = [];
 
     Array.prototype.forEach.call(groups, function (group) {
+      var wasGroupHidden = group.hidden;
       var cards = group.querySelectorAll('.setting-card');
       var groupVisible = 0;
+      var cardReveals = [];
+
       Array.prototype.forEach.call(cards, function (card) {
+        var wasHidden = card.hidden;
         var match = !query || card.textContent.toLowerCase().indexOf(query) !== -1;
-        card.hidden = !match;
         if (match) {
+          card.hidden = false;
           groupVisible += 1;
+          if (wasHidden) {
+            cardReveals.push(card);
+          }
+        } else {
+          card.hidden = true;
+          card.classList.remove('is-reveal');
         }
       });
-      group.hidden = groupVisible === 0;
+
+      var groupHidden = groupVisible === 0;
+      group.hidden = groupHidden;
+      if (groupHidden) {
+        group.classList.remove('is-reveal');
+        Array.prototype.forEach.call(cardReveals, function (card) {
+          card.classList.remove('is-reveal');
+        });
+      } else if (wasGroupHidden) {
+        Array.prototype.forEach.call(cards, function (card) {
+          card.classList.remove('is-reveal');
+        });
+        revealNodes.push(group);
+      } else {
+        Array.prototype.forEach.call(cardReveals, function (card) {
+          revealNodes.push(card);
+        });
+      }
       visible += groupVisible;
     });
 
     if (dom.settingsEmpty) {
       dom.settingsEmpty.hidden = visible > 0;
+    }
+
+    if (!prefersReducedMotion() && revealNodes.length) {
+      revealNodes.forEach(function (node) {
+        node.classList.add('is-reveal');
+      });
+      scheduleSettingsRevealCleanup();
+    } else if (prefersReducedMotion()) {
+      revealNodes.forEach(function (node) {
+        node.classList.remove('is-reveal');
+      });
     }
   }
 
@@ -2850,6 +3041,7 @@
     });
 
     dom.backupList.appendChild(frag);
+    applyListEntrance(dom.backupList, '.backup-item');
     dom.backupList.hidden = state.backupList.length === 0;
     if (dom.backupEmpty) {
       dom.backupEmpty.hidden = state.backupList.length > 0;
@@ -3085,15 +3277,39 @@
       container.scrollTop = 0;
     }
 
-    if (focusTarget) {
-      window.requestAnimationFrame(function () {
-        try {
-          focusTarget.focus({ preventScroll: true });
-        } catch (err) {
-          focusTarget.focus();
-        }
-      });
+    if (isSettings) {
+      playSettingsIntro();
+    } else if (state.pendingGridViewAnim) {
+      state.pendingGridViewAnim = false;
+      animateGridView();
     }
+
+    if (focusTarget) {
+      try {
+        focusTarget.focus({ preventScroll: true });
+      } catch (err) {
+        focusTarget.focus();
+      }
+    }
+  }
+
+  function playSettingsIntro() {
+    if (state.settingsIntroPlayed || !dom.viewSettings) {
+      return;
+    }
+    state.settingsIntroPlayed = true;
+    if (prefersReducedMotion()) {
+      return;
+    }
+    var nodes = dom.viewSettings.querySelectorAll('.settings-head, .settings-group');
+    Array.prototype.forEach.call(nodes, function (node) {
+      node.classList.add('is-intro');
+    });
+    window.setTimeout(function () {
+      Array.prototype.forEach.call(nodes, function (node) {
+        node.classList.remove('is-intro');
+      });
+    }, 220);
   }
 
   function persistLastView(view) {
@@ -3180,6 +3396,24 @@
       dom.examGrid.addEventListener('dragleave', handleDragLeave);
       dom.examGrid.addEventListener('drop', handleDrop);
       dom.examGrid.addEventListener('dragend', handleDragEnd);
+      dom.examGrid.addEventListener('animationend', function (event) {
+        if (event.target === dom.examGrid && event.animationName === 'grid-view-in') {
+          dom.examGrid.classList.remove('is-view-anim');
+          if (gridViewAnimTimer) {
+            window.clearTimeout(gridViewAnimTimer);
+            gridViewAnimTimer = 0;
+          }
+          return;
+        }
+        if (event.animationName !== 'card-in') {
+          return;
+        }
+        var card = closestElement(event.target, '.exam-card.card-enter');
+        if (card) {
+          card.classList.remove('card-enter');
+          card.style.animationDelay = '';
+        }
+      });
     }
 
     if (dom.segmented) {
@@ -3596,7 +3830,7 @@
       .filter(Boolean);
 
     state.exams = builtin.concat(reordered);
-    renderExams();
+    renderExams('drop');
     saveExamOrder(ids);
   }
 
@@ -3685,35 +3919,28 @@
     return null;
   }
 
-  function showModal(layer, focusTarget) {
+  function cancelModalClose(layer) {
     if (!layer) {
       return;
     }
-    state.lastFocused = document.activeElement && document.activeElement.nodeType === 1
-      ? document.activeElement
-      : null;
-    layer.hidden = false;
-
-    if (focusTarget) {
-      window.requestAnimationFrame(function () {
-        try {
-          focusTarget.focus({ preventScroll: true });
-        } catch (err) {
-          focusTarget.focus();
-        }
-      });
+    var entry = modalCloseStates.get(layer);
+    if (!entry) {
+      layer.classList.remove('is-closing');
+      return;
     }
+    if (entry.timer) {
+      window.clearTimeout(entry.timer);
+    }
+    if (entry.handler && entry.panel) {
+      entry.panel.removeEventListener('animationend', entry.handler);
+    }
+    modalCloseStates.delete(layer);
+    layer.classList.remove('is-closing');
   }
 
-  function hideModal(layer) {
-    if (!layer) {
-      return;
-    }
-    layer.hidden = true;
-
-    var previous = state.lastFocused;
-    state.lastFocused = null;
-
+  function restoreModalFocus(layer) {
+    var previous = modalReturnFocus.get(layer);
+    modalReturnFocus.delete(layer);
     if (previous && document.contains(previous) && !previous.disabled) {
       try {
         previous.focus({ preventScroll: true });
@@ -3721,6 +3948,80 @@
         /* 忽略焦点恢复失败 */
       }
     }
+  }
+
+  function showModal(layer, focusTarget) {
+    if (!layer) {
+      return;
+    }
+    var wasHidden = layer.hidden;
+    cancelModalClose(layer);
+    if (wasHidden) {
+      var previous = document.activeElement && document.activeElement.nodeType === 1
+        ? document.activeElement
+        : null;
+      modalReturnFocus.set(layer, previous);
+      state.lastFocused = previous;
+    }
+    layer.hidden = false;
+    layer.classList.remove('is-open');
+    // 快速重复开关时重新触发进入动画
+    void layer.offsetWidth;
+    layer.classList.add('is-open');
+
+    if (focusTarget) {
+      try {
+        focusTarget.focus({ preventScroll: true });
+      } catch (err) {
+        focusTarget.focus();
+      }
+    }
+  }
+
+  function hideModal(layer) {
+    if (!layer || layer.hidden || layer.classList.contains('is-closing')) {
+      return;
+    }
+
+    layer.classList.remove('is-open');
+    var panel = layer.querySelector('.modal');
+    if (prefersReducedMotion() || !panel) {
+      layer.classList.remove('is-closing');
+      layer.hidden = true;
+      restoreModalFocus(layer);
+      return;
+    }
+
+    layer.classList.add('is-closing');
+    var entry = { panel: panel, timer: 0, handler: null };
+    var finish = function () {
+      if (modalCloseStates.get(layer) !== entry) {
+        return;
+      }
+      if (entry.timer) {
+        window.clearTimeout(entry.timer);
+      }
+      if (entry.handler) {
+        panel.removeEventListener('animationend', entry.handler);
+      }
+      modalCloseStates.delete(layer);
+      layer.classList.remove('is-closing');
+      layer.classList.remove('is-open');
+      layer.hidden = true;
+      restoreModalFocus(layer);
+    };
+    entry.handler = function (event) {
+      if (event.target !== panel) {
+        return;
+      }
+      if (event.animationName !== 'modal-panel-out') {
+        return;
+      }
+      finish();
+    };
+    panel.addEventListener('animationend', entry.handler);
+    entry.timer = window.setTimeout(finish, 220);
+    modalCloseStates.set(layer, entry);
   }
 
   /* =========================================================
