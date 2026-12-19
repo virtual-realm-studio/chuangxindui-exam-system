@@ -45,6 +45,16 @@ const TRIGGERS = [
   'home-crash-prompt'
 ];
 
+const ERROR_CATEGORIES = [
+  'startup',
+  'package-import',
+  'exam-start',
+  'update',
+  'config-import',
+  'csv-import',
+  'general'
+];
+
 const EXCLUSIONS = [
   'exam-answers',
   'exam-question-bank',
@@ -492,7 +502,7 @@ function readSourceFile(file) {
           present: true,
           readStatus: 'tail-read',
           text,
-          originalBytes: length,
+          originalBytes: stat.size,
           sourceTailRead: true,
           errorCode: null
         };
@@ -544,11 +554,12 @@ function shrinkStrings(value, maxLength, depth) {
   return value;
 }
 
-function limitLogLine(redactedEntry, rawLineFallback) {
+function limitLogLine(redactedEntry, redactedFallbackText) {
   let line = JSON.stringify(redactedEntry);
   if (Buffer.byteLength(line, 'utf8') <= MAX_LOG_LINE_BYTES) {
     return line;
   }
+  const fullRedacted = line;
   const shrunk = shrinkStrings(redactedEntry, 8192, 0);
   line = JSON.stringify(shrunk);
   if (Buffer.byteLength(line, 'utf8') <= MAX_LOG_LINE_BYTES) {
@@ -558,8 +569,21 @@ function limitLogLine(redactedEntry, rawLineFallback) {
   const event = redactedEntry && typeof redactedEntry.event === 'string'
     ? redactedEntry.event.slice(0, 80)
     : 'log-truncated';
-  const raw = String(rawLineFallback != null ? rawLineFallback : line).slice(0, 48000) + '…[truncated]';
-  return JSON.stringify({ time, event, detail: { raw } });
+  // 回退文本必须是已脱敏内容，避免超长日志行回退时带出原始敏感值
+  const fallbackSource = String(redactedFallbackText != null ? redactedFallbackText : fullRedacted);
+  let limit = Math.min(MAX_LOG_LINE_BYTES - 512, 60000);
+  while (limit > 64) {
+    const cut = Buffer.from(fallbackSource, 'utf8')
+      .subarray(0, limit)
+      .toString('utf8')
+      .replace(/\uFFFD+$/, '');
+    const candidate = JSON.stringify({ time, event, detail: { raw: cut + '…[truncated]' } });
+    if (Buffer.byteLength(candidate, 'utf8') <= MAX_LOG_LINE_BYTES) {
+      return candidate;
+    }
+    limit = Math.floor(limit * 0.75);
+  }
+  return JSON.stringify({ time, event, detail: { raw: '…[truncated]' } });
 }
 
 function parseBootstrapTime(line) {
@@ -682,7 +706,7 @@ function processLogs(options) {
               event: 'log-unparsed',
               detail: { raw: redactedRaw }
             };
-            const lineText = limitLogLine(wrapped, rawLine);
+            const lineText = limitLogLine(wrapped, redactedRaw);
             const bytes = Buffer.byteLength(lineText + '\n', 'utf8');
             manifest.windowEntries += 1;
             manifest.windowBytes += bytes;
@@ -717,7 +741,7 @@ function processLogs(options) {
               redacted.event = parsed.event;
             }
           }
-          const lineText = limitLogLine(redacted, rawLine);
+          const lineText = limitLogLine(redacted);
           const bytes = Buffer.byteLength(lineText + '\n', 'utf8');
           manifest.windowEntries += 1;
           manifest.windowBytes += bytes;
@@ -961,7 +985,7 @@ function buildSessionPayload(snapshot, ctx) {
   const startedAtMs = Number(source.startedAt) || 0;
   const updatedAtMs = Number(source.updatedAt) || 0;
   const examName = redaction.redactString(
-    String(source.name || '').trim().slice(0, 100),
+    Array.from(String(source.name || '').trim()).slice(0, 100).join(''),
     ctx
   );
   const url = source.url ? redaction.redactString(String(source.url), ctx) : '';
@@ -1044,7 +1068,7 @@ function buildReadme(input) {
   if (logsResult.bootstrapIncluded) {
     lines.push('logs/package-bootstrap.log - 最近 24 小时考试包引导日志（已脱敏纯文本）');
   } else {
-    lines.push('logs/package-bootstrap.log - 未包含（本机不存在或无 24 小时内记录）');
+    lines.push('logs/package-bootstrap.log - 未包含（本机不存在、不可读或无 24 小时内记录）');
   }
   lines.push('settings-redacted.json - 脱敏后的白名单设置与考试数量摘要（不含考试列表内容）');
   lines.push('session.json - 脱敏后的壳会话元数据快照（不含原始会话文件与退出码哈希）');
@@ -1067,6 +1091,8 @@ function buildReadme(input) {
   if (totalDropped > 0) {
     lines.push(`日志已按时间保留最近记录（丢弃 ${totalDropped} 条），截断信息已写入 diagnostic-manifest.json。`);
     lines.push(`其中按 24 小时窗口过滤 ${truncation.droppedByWindowEntries} 条，按 5 MB 上限截断 ${truncation.droppedBySizeCapEntries} 条。`);
+  } else if (truncation.truncated || truncation.bySizeCap) {
+    lines.push('日志已按 5 MB 上限截断最新记录，截断信息已写入 diagnostic-manifest.json。');
   } else {
     lines.push('本次日志未发生时间窗口外过滤或 5 MB 上限截断。');
   }
@@ -1107,6 +1133,7 @@ function buildManifest(input) {
     nowMs,
     appVersion,
     trigger,
+    errorCategory,
     files,
     logsResult,
     screenshot,
@@ -1115,6 +1142,7 @@ function buildManifest(input) {
   } = input;
   const buildType = input.systemInfo && input.systemInfo.app ? input.systemInfo.app.buildType : 'unknown';
   const dev = Boolean(input.systemInfo && input.systemInfo.app && input.systemInfo.app.dev);
+  const normalizedCategory = ERROR_CATEGORIES.includes(errorCategory) ? errorCategory : null;
   return {
     format: FORMAT,
     version: FORMAT_VERSION,
@@ -1137,6 +1165,7 @@ function buildManifest(input) {
       dev
     },
     trigger,
+    errorCategory: normalizedCategory,
     limits: {
       maxLogBytes: MAX_LOG_BYTES,
       logWindowHours: 24
@@ -1347,6 +1376,7 @@ async function generateDiagnosticBundle(options) {
   const nowMs = Number.isFinite(opts.nowMs) ? Math.round(opts.nowMs) : Date.now();
   const appVersion = getAppVersion(opts.appVersion);
   const trigger = TRIGGERS.includes(opts.trigger) ? opts.trigger : 'settings';
+  const errorCategory = ERROR_CATEGORIES.includes(opts.errorCategory) ? opts.errorCategory : null;
   const includeScreenshot = opts.includeScreenshot === true;
   const signal = opts.signal;
   const failMode = typeof opts.failMode === 'string'
@@ -1565,6 +1595,7 @@ async function generateDiagnosticBundle(options) {
       nowMs,
       appVersion,
       trigger,
+      errorCategory,
       files: filesManifest,
       logsResult,
       screenshot,
@@ -1686,7 +1717,7 @@ async function generateDiagnosticBundle(options) {
       trigger,
       createdAt: formatIsoShanghai(nowMs),
       logTruncation: logsResult.logTruncation,
-      logsTruncated: totalDropped > 0,
+      logsTruncated: totalDropped > 0 || logsResult.logTruncation.truncated === true,
       includedLogEntries: logsResult.logTruncation.includedEntries,
       droppedEntries: totalDropped,
       hasScreenshot: screenshot.included,
@@ -1737,6 +1768,7 @@ module.exports = {
   SCREENSHOT_MAX_EDGE,
   SCREENSHOT_DISCLAIMER,
   TRIGGERS,
+  ERROR_CATEGORIES,
   EXCLUSIONS,
   ERRORS,
   DiagnosticError,

@@ -911,16 +911,27 @@ function openDiagnosticBundleFromError(message, detail, diagnostic) {
   }
   diagnosticErrorSignatures.set(signature, now);
   diagnosticOpenGuardUntil = now + 400;
-  // 错误对话框优先：合并/清除同时待展示的崩溃提示，避免连续弹框
+  showHomeWindow();
+  // 错误对话框优先：同时待展示的崩溃提示合并到主界面提示条，不连续弹框也不丢失
   try {
-    if (diagnosticState.getPendingCrash()) {
-      diagnosticState.consumePendingCrashPrompt();
+    if (diagnosticState.getPendingCrash() && diagnosticState.consumePendingCrashPrompt()) {
+      const home = getHomeWindow();
+      if (home && !home.isVisible() && appTray) {
+        appTray.notify('检测到上次运行异常退出，可在设置页生成诊断包');
+      }
+      sendToHome('home:diagnostic-notice', {
+        kind: 'main-crash',
+        trigger: 'main-crash-prompt',
+        message: '检测到上次运行异常退出',
+        detail: DIAGNOSTIC_NOTICE_MAIN_CRASH_MESSAGE
+      });
     }
   } catch (err) {
     // 忽略状态清理失败
   }
-  pendingRendererCrashNotice = null;
-  showHomeWindow();
+  if (pendingRendererCrashNotice) {
+    deliverPendingRendererCrashNotice();
+  }
   openDiagnosticBundleInHome({
     trigger: info.trigger || 'home-error',
     category: info.category || 'general'
@@ -973,43 +984,63 @@ function buildDiagnosticSaveOptions(nowMs, appVersion, parent) {
   return { options, parent };
 }
 
-function captureWindowPng(targetWin, capturedWindow) {
+function captureWindowPng(targetWin, capturedWindow, signal) {
   return new Promise((resolve, reject) => {
+    let settled = false;
+    let timer = null;
+    let onAbort = null;
+    const cleanup = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (signal && onAbort && typeof signal.removeEventListener === 'function') {
+        signal.removeEventListener('abort', onAbort);
+      }
+      onAbort = null;
+    };
     const fail = (code) => {
       const err = new Error(code);
       err.code = code;
       reject(err);
     };
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      fn(value);
+    };
+    if (signal && signal.aborted) {
+      finish(fail, 'cancelled');
+      return;
+    }
+    if (signal && typeof signal.addEventListener === 'function') {
+      onAbort = () => finish(fail, 'cancelled');
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
     if (!targetWin || targetWin.isDestroyed()) {
-      fail('window-destroyed');
+      finish(fail, 'window-destroyed');
       return;
     }
     try {
       if (!targetWin.isVisible()) {
-        fail('window-hidden');
+        finish(fail, 'window-hidden');
         return;
       }
       if (typeof targetWin.isMinimized === 'function' && targetWin.isMinimized()) {
-        fail('window-minimized');
+        finish(fail, 'window-minimized');
         return;
       }
       if (!targetWin.webContents || targetWin.webContents.isDestroyed()) {
-        fail('window-unavailable');
+        finish(fail, 'window-unavailable');
         return;
       }
     } catch (err) {
-      fail('window-unavailable');
+      finish(fail, 'window-unavailable');
       return;
     }
 
-    let settled = false;
-    const finish = (fn, value) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      fn(value);
-    };
-    const timer = setTimeout(() => finish(fail, 'capture-timeout'), 5000);
+    timer = setTimeout(() => finish(fail, 'capture-timeout'), 5000);
 
     Promise.resolve()
       .then(() => targetWin.webContents.capturePage())
@@ -1121,10 +1152,12 @@ async function runDiagnosticBundleTask(options) {
       signal: controller.signal,
       elevated: process.argv.includes(ELEVATED_FLAG),
       nowMs: Date.now(),
+      errorCategory: opts.errorCategory,
       captureScreenshot: opts.includeScreenshot === true
         ? () => captureWindowPng(
             captureTarget === 'exam' ? getExamWindow() : getHomeWindow(),
-            captureTarget
+            captureTarget,
+            controller.signal
           )
         : null,
       onProgress: (progress) => {
@@ -1158,61 +1191,65 @@ async function generateDiagnosticBundleFromHome(payload) {
   if (isDiagnosticBusy()) {
     return { ok: false, error: diagnosticBundle.ERRORS.busy };
   }
-  const input = payload && typeof payload === 'object' ? payload : {};
-  const trigger = diagnosticBundle.TRIGGERS.includes(input.trigger) ? input.trigger : 'settings';
-  const includeScreenshot = input.includeScreenshot === true;
-  const parent = getHomeWindow();
-  const nowMs = Date.now();
-  const save = buildDiagnosticSaveOptions(nowMs, app.getVersion(), parent);
-  let choice;
-  try {
-    choice = parent
-      ? await dialog.showSaveDialog(parent, save.options)
-      : await dialog.showSaveDialog(save.options);
-  } catch (err) {
-    return { ok: false, error: diagnosticBundle.ERRORS.saveFailed };
-  }
-  if (!choice || choice.canceled || !choice.filePath) {
-    return { cancelled: true };
-  }
-  const targetPath = choice.filePath.toLowerCase().endsWith('.zip')
-    ? choice.filePath
-    : `${choice.filePath}.zip`;
-
   diagnosticSaveInProgress = true;
   try {
-    const result = await runDiagnosticBundleTask({
-      targetPath,
-      trigger,
-      includeScreenshot,
-      source: 'home',
-      parentWin: parent,
-      captureTarget: 'home'
-    });
-    return {
-      ok: true,
-      fileName: result.fileName,
-      path: result.path,
-      bytes: result.bytes,
-      appVersion: result.appVersion,
-      hasScreenshot: result.hasScreenshot,
-      screenshotStatus: result.screenshotStatus,
-      screenshotErrorCode: result.screenshotErrorCode,
-      logsTruncated: result.logsTruncated,
-      includedLogEntries: result.includedLogEntries,
-      droppedEntries: result.droppedEntries,
-      logsPartialFailure: result.logsPartialFailure,
-      settingsReadStatus: result.settingsReadStatus,
-      sessionStatus: result.sessionStatus
-    };
-  } catch (err) {
-    if (err && err.code === 'cancelled') {
-      return { ok: false, cancelled: true, error: diagnosticBundle.ERRORS.cancelled };
+    const input = payload && typeof payload === 'object' ? payload : {};
+    const trigger = diagnosticBundle.TRIGGERS.includes(input.trigger) ? input.trigger : 'settings';
+    const errorCategory = diagnosticBundle.ERROR_CATEGORIES.includes(input.category) ? input.category : null;
+    const includeScreenshot = input.includeScreenshot === true;
+    const parent = getHomeWindow();
+    const nowMs = Date.now();
+    const save = buildDiagnosticSaveOptions(nowMs, app.getVersion(), parent);
+    let choice;
+    try {
+      choice = parent
+        ? await dialog.showSaveDialog(parent, save.options)
+        : await dialog.showSaveDialog(save.options);
+    } catch (err) {
+      return { ok: false, error: diagnosticBundle.ERRORS.saveFailed };
     }
-    return {
-      ok: false,
-      error: err && err.message ? String(err.message) : diagnosticBundle.ERRORS.buildFailed
-    };
+    if (!choice || choice.canceled || !choice.filePath) {
+      return { cancelled: true };
+    }
+    const targetPath = choice.filePath.toLowerCase().endsWith('.zip')
+      ? choice.filePath
+      : `${choice.filePath}.zip`;
+
+    try {
+      const result = await runDiagnosticBundleTask({
+        targetPath,
+        trigger,
+        errorCategory,
+        includeScreenshot,
+        source: 'home',
+        parentWin: parent,
+        captureTarget: 'home'
+      });
+      return {
+        ok: true,
+        fileName: result.fileName,
+        path: result.path,
+        bytes: result.bytes,
+        appVersion: result.appVersion,
+        hasScreenshot: result.hasScreenshot,
+        screenshotStatus: result.screenshotStatus,
+        screenshotErrorCode: result.screenshotErrorCode,
+        logsTruncated: result.logsTruncated,
+        includedLogEntries: result.includedLogEntries,
+        droppedEntries: result.droppedEntries,
+        logsPartialFailure: result.logsPartialFailure,
+        settingsReadStatus: result.settingsReadStatus,
+        sessionStatus: result.sessionStatus
+      };
+    } catch (err) {
+      if (err && err.code === 'cancelled') {
+        return { ok: false, cancelled: true, error: diagnosticBundle.ERRORS.cancelled };
+      }
+      return {
+        ok: false,
+        error: err && err.message ? String(err.message) : diagnosticBundle.ERRORS.buildFailed
+      };
+    }
   } finally {
     diagnosticSaveInProgress = false;
   }
@@ -1275,39 +1312,39 @@ async function runExamDiagnosticFlow(options) {
   }
   const trigger = opts.trigger === 'exam-crash' ? 'exam-crash' : 'exam-error';
   let includeScreenshot = false;
+  diagnosticSaveInProgress = true;
 
   try {
-    const privacy = await dialog.showMessageBox(win, {
-      type: 'question',
-      title: '生成诊断包',
-      message: '是否生成诊断包并保存到本地？',
-      detail: [
-        '收集范围：基础环境、最近 24 小时日志、脱敏设置、会话元数据。',
-        '明确不收集：考试答案、题库、考试页面内容、Cookie、localStorage。',
-        '脱敏说明：用户名、计算机名、IP 地址、MAC 地址与用户目录路径替换为占位符；令牌、密码、凭据移除。',
-        '日志单包上限 5 MB，超出时按时间保留最新记录并在清单中标记；诊断包只保存在本地，不会自动上传。'
-      ].join('\n'),
-      buttons: ['生成诊断包（不含截图）', '附带截图并生成…', '取消'],
-      defaultId: 2,
-      cancelId: 2,
-      noLink: true
-    });
-    if (!privacy || privacy.response >= 2) {
-      return { cancelled: true };
-    }
-    includeScreenshot = privacy.response === 1;
-    if (includeScreenshot) {
-      const confirmed = await askScreenshotRiskOnExam(win);
-      if (!confirmed) {
+    try {
+      const privacy = await dialog.showMessageBox(win, {
+        type: 'question',
+        title: '生成诊断包',
+        message: '是否生成诊断包并保存到本地？',
+        detail: [
+          '收集范围：基础环境、最近 24 小时日志、脱敏设置、会话元数据。',
+          '明确不收集：考试答案、题库、考试页面内容、Cookie、localStorage。',
+          '脱敏说明：用户名、计算机名、IP 地址、MAC 地址与用户目录路径替换为占位符；令牌、密码、凭据移除。',
+          '日志单包上限 5 MB，超出时按时间保留最近记录并在清单中标记；诊断包只保存在本地，不会自动上传。'
+        ].join('\n'),
+        buttons: ['生成诊断包（不含截图）', '附带截图并生成…', '取消'],
+        defaultId: 2,
+        cancelId: 2,
+        noLink: true
+      });
+      if (!privacy || privacy.response >= 2) {
         return { cancelled: true };
       }
+      includeScreenshot = privacy.response === 1;
+      if (includeScreenshot) {
+        const confirmed = await askScreenshotRiskOnExam(win);
+        if (!confirmed) {
+          return { cancelled: true };
+        }
+      }
+    } catch (err) {
+      return { cancelled: true };
     }
-  } catch (err) {
-    return { cancelled: true };
-  }
 
-  diagnosticSaveInProgress = true;
-  try {
     for (;;) {
       win = getExamWindow();
       if (!win) {
@@ -1524,7 +1561,7 @@ function maybePresentPendingMainCrashPrompt() {
       message: DIAGNOSTIC_NOTICE_MAIN_CRASH_MESSAGE,
       detail: DIAGNOSTIC_NOTICE_DETAIL,
       buttons: ['生成诊断包…', '忽略'],
-      defaultId: 0,
+      defaultId: 1,
       cancelId: 1,
       noLink: true
     })

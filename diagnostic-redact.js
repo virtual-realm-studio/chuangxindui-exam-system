@@ -97,11 +97,16 @@ function replaceHome(text, ctx) {
   let out = text;
   const home = ctx.homedir;
   if (home) {
+    const encoded = home
+      .replace(/:/g, '%3A')
+      .replace(/\\/g, '%5C')
+      .replace(/\//g, '%2F');
     const variants = new Set([
       home,
       home.replace(/\\/g, '/'),
       home.replace(/\//g, '\\'),
-      home.replace(/\\/g, '\\\\')
+      home.replace(/\\/g, '\\\\'),
+      encoded
     ]);
     const list = Array.from(variants)
       .filter((item) => item && item.length >= 2)
@@ -112,12 +117,13 @@ function replaceHome(text, ctx) {
     }
   }
   // 通用用户目录（即使 os.homedir() 与日志中的路径不一致，或日志来自其他机器）
+  // 同时覆盖反斜杠、正斜杠与 URL 编码分隔符形式
   out = out.replace(
-    /[A-Za-z]:[\\/]+(?:Users|Documents and Settings)[\\/]+[^\\/\s"'<>:|*?]+/gi,
+    /[A-Za-z](?::|%3A)(?:\\|\/|%5C|%2F)+(?:Users|Documents(?: and |%20and%20|\+and\+)Settings)(?:\\|\/|%5C|%2F)+[^\\/\s"'<>:|*?%]+/gi,
     '<USER_HOME>'
   );
   out = out.replace(
-    /(?<![\w.-])\/(?:home|Users)\/[^/\s"'<>]+/g,
+    /(?<![\w.-])(?:\/|%2F)(?:home|Users)(?:\/|%2F)[^\\/\s"'<>%]+/gi,
     '<USER_HOME>'
   );
   out = out.replace(/%USERPROFILE%/gi, '<USER_HOME>');
@@ -131,8 +137,9 @@ function replaceUsername(text, ctx) {
   }
   const escaped = escapeRegExp(name);
   if (Array.from(name).length >= 2) {
+    // 不匹配已生成的占位符（如 <USER>、<COMPUTERNAME>）内部文本
     const re = new RegExp(
-      `(?<![A-Za-z0-9_])${escaped}(?![A-Za-z0-9_])`,
+      `(?<![A-Za-z0-9_<])${escaped}(?![A-Za-z0-9_>])`,
       'gi'
     );
     return text.replace(re, '<USER>');
@@ -170,7 +177,7 @@ function replaceHostname(text, ctx) {
       continue;
     }
     const re = new RegExp(
-      `(?<![A-Za-z0-9_-])${escapeRegExp(name)}(?![A-Za-z0-9_-])`,
+      `(?<![A-Za-z0-9_<-])${escapeRegExp(name)}(?![A-Za-z0-9_>-])`,
       'gi'
     );
     out = out.replace(re, '<COMPUTERNAME>');
@@ -216,6 +223,8 @@ function replaceUrls(text) {
   return text.replace(/\bhttps?:\/\/[^\s"']+/gi, (match) => cleanUrlMatch(match));
 }
 
+const TEXT_CREDENTIAL_KEY = '(?:password|passwd|pwd|secret|token|access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|authorization|auth|cookie|set[_-]?cookie|credential|credentials|private[_-]?key|session[_-]?id|access[_-]?key|secret[_-]?key|client[_-]?secret|passphrase)';
+
 function replaceCredentialsText(text) {
   let out = text;
   out = out.replace(
@@ -224,10 +233,21 @@ function replaceCredentialsText(text) {
   );
   out = out.replace(/\b(Set-Cookie|Cookie)\s*:\s*[^\r\n]+/gi, '$1: <REDACTED>');
   out = out.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9\-._~+/=]{4,}/gi, '$1 <REDACTED>');
-  out = out.replace(
-    /\b(password|passwd|pwd|secret|token|access_token|refresh_token|accesstoken|refreshtoken|api_key|apikey|access_key|secret_key|client_secret|session_id|sessionid)\b(\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s&;,"'<>]+)/gi,
-    '$1$2<REDACTED>'
+  // 自由文本中的 JSON 形态凭据（如损坏日志行里的 "password":"xxx"），值统一替换为 <REDACTED>
+  const quotedKeyRe = new RegExp(
+    `(["'])(${TEXT_CREDENTIAL_KEY})\\1(\\s*:\\s*)((?:"(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*'|[^\\s,}\\]]+))`,
+    'gi'
   );
+  out = out.replace(
+    quotedKeyRe,
+    (match, quote, key, sep) => `${quote}${key}${quote}${sep}${quote}<REDACTED>${quote}`
+  );
+  // 自由文本中的 敏感键=值 / 敏感键: 值
+  const pairRe = new RegExp(
+    `\\b(${TEXT_CREDENTIAL_KEY})\\b(\\s*[=:]\\s*)("[^"]*"|'[^']*'|[^\\s&;,"'<>]+)`,
+    'gi'
+  );
+  out = out.replace(pairRe, '$1$2<REDACTED>');
   return out;
 }
 
@@ -295,10 +315,14 @@ function replaceMacs(text) {
 }
 
 function truncateString(text) {
-  if (text.length <= MAX_STRING_LENGTH) {
+  if (Buffer.byteLength(text, 'utf8') <= MAX_STRING_LENGTH) {
     return text;
   }
-  return text.slice(0, MAX_STRING_LENGTH) + '…[truncated]';
+  const cut = Buffer.from(text, 'utf8')
+    .subarray(0, MAX_STRING_LENGTH)
+    .toString('utf8')
+    .replace(/\uFFFD+$/, '');
+  return cut + '…[truncated]';
 }
 
 function redactString(value, context) {
@@ -352,7 +376,8 @@ function redactValue(value, context, depth) {
       if (isSensitiveKey(key)) {
         continue;
       }
-      result[key] = redactValue(value[key], ctx, level + 1);
+      const safeKey = redactString(key, ctx);
+      result[safeKey] = redactValue(value[key], ctx, level + 1);
     }
     return result;
   }

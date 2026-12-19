@@ -350,7 +350,7 @@
 - 设置页「数据与方案 → 日志与诊断」主按钮「生成诊断包」，描述明确本地保存、不自动上传、不含答案；兼容按钮「导出文本诊断（旧版）」保留 `#btnExportDiagnostics`、`.txt` 格式/行为与 Toast「已导出诊断信息」不变。设置页搜索可匹配「诊断包」「反馈」「日志」「隐私」。
 - 模态框第一屏固定展示收集内容、明确不收集、脱敏说明、上传与责任说明；截图复选框（`#includeScreenshot`）默认不勾选，勾选后风险提示高亮并具备 `role="alert"`，主按钮变为「生成诊断包（含截图）」；点击生成先进入「截图风险确认」（默认与取消均为取消），取消返回表单并清除勾选，不弹保存框、不截图、不生成文件。
 - 取消/保存框取消/生成中取消：表单取消直接关闭不建临时目录；生成中取消提示「已取消生成诊断包」并清理临时目录与 `.part-*`；重复提交/并发触发提示「已有诊断包任务正在进行，请稍候」。
-- 进度分阶段展示（准备环境 → 读取并脱敏日志 → 收集设置与会话 → 截图（仅勾选）→ 打包校验 → 保存）；成功页显示文件名、保存路径、大小、日志条数、截图状态与整截断/部分失败警告，并再次提示「请手动发送给组织者；应用不会自动上传」；失败页提供「重试」「关闭」，重试回到表单并重置截图勾选。
+- 进度分阶段展示（准备环境 → 读取并脱敏日志 → 收集设置与会话 → 截图（仅勾选）→ 打包校验 → 保存）；成功页显示文件名、保存路径、大小、日志条数、截图状态与截断/部分失败警告，并再次提示「请手动发送给组织者；应用不会自动上传」；失败页提供「重试」「关闭」，重试回到表单并重置截图勾选。
 - 保存对话框默认路径为系统「文档」目录，默认文件名 `创新队诊断包-v2.4.0-<YYYYMMDD-HHmmss>.zip`（Asia/Shanghai，不含用户名/计算机名/考试名/IP），未输入 `.zip` 自动补全，开启覆盖确认；覆盖已有文件时先写 `.part-<uuid>` 再原子重命名，失败保留原文件不变。
 - 生成成功写审计事件 `diagnostic-bundle-export`（操作日志映射「生成诊断包」），记录 `trigger`、`bytes`、`hasScreenshot`、`logsTruncated`、`includedLogEntries`、`formatVersion`，不记录完整路径或敏感内容；成功审计在快照采集之后写入，不进入本次包内。
 
@@ -358,7 +358,7 @@
 
 | 路径 | 必需 | 说明 |
 | --- | --- | --- |
-| `diagnostic-manifest.json` | 是 | 清单：`format: "cxddiagnostic"`、`version/schemaVersion: 1`、`bundleId`、`createdAt`（+08:00）、`createdAtMs`、`timezone`、`appVersion`、`generator`、`trigger`、`limits`、`logWindow`、`redaction`、`exclusions`、`autoUpload: false`、`logs[]`、`logTruncation`、`screenshot`、`session`、`files[]` |
+| `diagnostic-manifest.json` | 是 | 清单：`format: "cxddiagnostic"`、`version/schemaVersion: 1`、`bundleId`、`createdAt`（+08:00）、`createdAtMs`、`timezone`、`appVersion`、`generator`、`trigger`、`errorCategory`（固定错误分类枚举或 `null`）、`limits`、`logWindow`、`redaction`、`exclusions`、`autoUpload: false`、`logs[]`、`logTruncation`、`screenshot`、`session`、`files[]` |
 | `system-info.json` | 是 | OS（平台/名称/版本/架构/语言/时区）、内存、磁盘容量（仅角色 `dataDir`/`tempDir`，不含盘符路径）、显示宽高/缩放/数量（不含显示器名）、`network.online`（只读 `net.isOnline()`）、应用与组件版本/构建类型/提权、更新通道 `stable` 与检测配置/最近检查 |
 | `logs/audit.log` | 是（可为空） | 最近 24 小时操作日志，脱敏后 JSON Lines，按时间升序 |
 | `logs/runtime.log` | 是（可为空） | 最近 24 小时更新与启动日志，脱敏后 JSON Lines，按时间升序 |
@@ -369,13 +369,13 @@
 | `README.txt` | 是 | 给组织者的可读摘要：生成时间、版本、文件清单、脱敏与不收集、日志窗口/5 MB/轮转限制、截断与部分失败、截图状态与风险、校验方法、无自动上传说明 |
 | `SHA256SUMS.txt` | 是 | 除自身外所有包内文件的 SHA-256，格式 `<64 位小写 hex><两个空格><相对路径>`，按路径排序 |
 
-- 清单 `trigger` 取值：`settings`、`home-error`、`exam-error`、`exam-crash`、`main-crash-prompt`、`renderer-crash-prompt`、`home-crash-prompt`。
+- 清单 `trigger` 取值：`settings`、`home-error`、`exam-error`、`exam-crash`、`main-crash-prompt`、`renderer-crash-prompt`、`home-crash-prompt`；`errorCategory` 为可反馈错误对话框的固定分类枚举（`startup` / `package-import` / `exam-start` / `update` / `config-import` / `csv-import` / `general`），不记录完整错误文本。
 - 写出前回读临时 zip 校验：条目与预期文件清单完全一致、无目录穿越/绝对路径/反斜杠/盘符/符号链接/重复条目、逐文件 SHA-256 与 `SHA256SUMS.txt` 和清单 `files[]` 一致、清单 `format/version/schemaVersion` 正确；校验失败提示「诊断包生成校验失败，已清理临时文件」。
 - 异常与原子性：临时目录 `os.tmpdir()/cxd-diagnostic-<uuid>`（启动时清理超过 24 小时的残留，不触碰其他目录）；磁盘满提示「保存诊断包失败，磁盘空间不足，请清理后重试」；权限/占用提示「保存诊断包失败，请检查保存位置权限或安全软件后重试」；临时目录创建失败提示「无法创建临时目录，请检查磁盘或安全软件后重试」；失败/取消均清理临时目录与 `.part`。临时目录前缀与考试包 `cxd-exam-package-` 区分。
 
 #### 脱敏、日志截断与只读保证
 
-- 所有写入包内的字符串（日志、设置、会话、README 等）统一经过脱敏管道（版本 1）：用户目录 → `<USER_HOME>`，当前用户名 → `<USER>`，当前计算机名 → `<COMPUTERNAME>`，UNC 主机段 → `<HOST>`，IPv4/IPv6 字面量 → `<IP>`（保留端口与方括号），MAC → `<MAC>`，URL 去掉 `userinfo`/`query`/`fragment`，自由文本 `Authorization`/`Cookie`/`Bearer` 与 `password=`/`token=` 等值替换为 `<REDACTED>`；JSON 中敏感键（`password`/`token`/`secret`/`apiKey`/`authorization`/`cookie`/`credential`/`privateKey`/`sessionId` 等）**整键删除**。保留版本号（如 `2.4.0`、`156.0.8078.129`）、错误码（`ERR_CONNECTION_TIMED_OUT`、`ENOENT`）、事件名、模块名与时间线。
+- 所有写入包内的字符串（日志、设置、会话、README 与动态对象键等）统一经过脱敏管道（版本 1）：用户目录（含反斜杠/正斜杠/JSON 转义/URL 编码形式）→ `<USER_HOME>`，当前用户名 → `<USER>`，当前计算机名 → `<COMPUTERNAME>`，UNC 主机段（当前主机名 → `<COMPUTERNAME>`，其他主机 → `<HOST>`），IPv4/IPv6 字面量 → `<IP>`（保留端口与方括号），MAC → `<MAC>`，URL 去掉 `userinfo`/`query`/`fragment`，自由文本 `Authorization`/`Cookie`/`Bearer`、`password=`/`token=`/`x-api-key=` 与 JSON 形态的 `"password":"..."` 等值替换为 `<REDACTED>`；JSON 中敏感键（`password`/`token`/`secret`/`apiKey`/`authorization`/`cookie`/`credential`/`privateKey`/`sessionId` 等）**整键删除**。已生成的占位符不会被后续规则二次改写；单字符串超过 64 KB 按 UTF-8 字节截断并标记。保留版本号（如 `2.4.0`、`156.0.8078.129`）、错误码（`ERR_CONNECTION_TIMED_OUT`、`ENOENT`）、事件名、模块名与时间线。
 - 日志窗口为生成时刻往前 24 小时（未来时间容差 5 分钟）；源日志一次性快照只读，单源超过 64 MB 时仅读取末尾 32 MB 并标记 `tail-read`；损坏 JSON 行脱敏后包装为 `{"time":0,"event":"log-unparsed","detail":{"raw":"..."}}` 并计入 `malformedLines`；无法解析时间的行计入 `undatedLines` 与丢弃统计。
 - 三个日志源合并后按时间保留最新，未压缩总字节不超过 5 MB（`5242880`）；超出丢弃最旧条目并计入 `droppedBySizeCapEntries`，清单每源记录 `originalEntries/windowEntries/includedEntries/droppedByWindowEntries/droppedBySizeCapEntries/truncated/malformedLines/undatedLines/oldestIncludedAt/newestDroppedAt/readStatus/errorCode`，全局 `logTruncation` 汇总；README 与成功页显式提示「日志已按时间保留最近记录（丢弃 N 条），截断信息已写入 diagnostic-manifest.json」。仅因 24 小时窗口过滤时源 `truncated` 与 `logTruncation.truncated` 保持 `false`，`byTimeWindow` 为 `true`。现有源日志轮转（audit 512 KB/400 条、runtime 256 KB/500 条）无法恢复已轮转记录，README 中说明。
 - 只读保证：设置通过新增的 `store.getDiagnosticSettingsSnapshot()` 直接读取 `data.json`，不调用 `getState()`/`load()`，不触发 `backupBrokenFile` 重命名；会话通过 `session.readSessionSnapshot()` 只读计算 TTL/状态，不调用 `peekResumable()`，不清理或改写 `session.json`；不修改 `data.json`、源日志与会话文件。缺失/损坏/不可读均按状态标记并继续生成（`settings-redacted.json.readStatus`、`session.json.status`、日志 `readStatus/errorCode`）。
@@ -384,10 +384,10 @@
 
 #### 崩溃与异常退出提示
 
-- 主进程异常退出：启动时读取 `run-state.json`（正常退出时 `cleanExit: true`，崩溃/强杀/断电不会写入），异常时记录待提示状态；若存在 24 小时内可重开考试会话（`peekResumable().resume === true`），**自动重开考试优先、不弹框打断**，提示延后到考试结束回到主界面后展示一次；无自动重开时主界面就绪后弹出原生提示框「检测到上次运行异常退出」（按钮「生成诊断包…」「忽略」，关闭等价忽略；生成打开设置页同一隐私说明模态框）。最小化到托盘时改为托盘通知 + 主界面顶部提示条；同一 `runId` 只提示一次；连续 3 次启动均在 10 秒内异常退出进入崩溃循环保护，不弹原生框，仅写运行日志（`diagnostic-crash-loop-suppressed`）并保留提示条入口。
+- 主进程异常退出：启动时读取 `run-state.json`（正常退出时 `cleanExit: true`，崩溃/强杀/断电不会写入），异常时记录待提示状态；若存在 24 小时内可重开考试会话（`peekResumable().resume === true`），**自动重开考试优先、不弹框打断**，提示延后到考试结束回到主界面后展示一次；无自动重开时主界面就绪后弹出原生提示框「检测到上次运行异常退出」（按钮「生成诊断包…」「忽略」，默认与关闭均为忽略；生成打开设置页同一隐私说明模态框）。最小化到托盘时改为托盘通知 + 主界面顶部提示条；同一 `runId` 只提示一次；连续 3 次启动均在 10 秒内异常退出进入崩溃循环保护，不弹原生框，仅写运行日志（`diagnostic-crash-loop-suppressed`）并保留提示条入口。
 - 考试页面渲染进程崩溃 1–2 次仍自动恢复、不弹诊断阻塞框；主进程在内存中合并本次考试会话的崩溃提示，考试结束回到主界面后显示一次性顶部提示条「检测到考试页面曾异常退出（本次会话 N 次，原因：<reason>）」，提供「生成诊断包…」「忽略」；若退出考试后按设置隐藏到托盘，显示托盘通知并在主界面提示条保留。
 - 考试页面连续崩溃 >2 次对话框按钮变为 `[重新加载, 生成诊断包…, 退出考试]`（默认重新加载，关闭/取消对应退出考试）；「网页加载失败」对话框按钮变为 `[重试, 生成诊断包…, 退出考试]`（默认重试，关闭/取消对应退出考试）。选择「生成诊断包…」在考试窗口内走原生流程：隐私确认（`生成诊断包（不含截图）` / `附带截图并生成…` / `取消`，默认与取消均为取消）→ 勾选截图时二次风险确认（`我已知晓，附带截图继续` / `取消`，默认取消）→ 系统保存对话框 → 生成 → 原生结果框（成功显示文件名、路径、大小、截图/日志状态；失败提供「重试」「取消」并重新确认截图风险）；完成/失败/取消后返回原错误对话框，不自动重载或退出。
-- 可反馈的错误对话框（启动参数失败 `startup`、导入考试包 `package-import`、导入配置 `config-import`、批量导入考试 `csv-import`、无法进入/重开考试 `exam-start` 等）按钮为 `[确定, 生成诊断包…]`（默认/取消为确定），点击后在主界面打开诊断包模态框；确认框、须知、应急退出、关于、提权失败等非错误对话框不增加该入口；同一错误签名（`message + detail 首行`，归一化时间/路径/数字）10 分钟内不重复打开模态框，模态框已打开或任务进行中不叠加，错误框本身频率不变。
+- 可反馈的错误对话框（启动参数失败 `startup`、导入考试包 `package-import`、导入配置 `config-import`、批量导入考试 `csv-import`、无法进入/重开考试 `exam-start` 等）按钮为 `[确定, 生成诊断包…]`（默认/取消为确定），点击后在主界面打开诊断包模态框，并携带固定错误分类 `errorCategory` 写入清单（不记录完整错误文本）；同时待展示的崩溃提示合并到主界面提示条避免连续弹框。确认框、须知、应急退出、关于、提权失败等非错误对话框不增加该入口；同一错误签名（`message + detail 首行`，归一化时间/路径/数字）10 分钟内不重复打开模态框，模态框已打开或任务进行中不叠加，错误框本身频率不变。
 - 主界面渲染进程崩溃（`render-process-gone`，忽略 `clean-exit`）：记录审计 `home-crash`（原因、是否尝试恢复）并最多自动重载一次；重载完成后显示一次性提示条「检测到主界面异常退出，是否生成诊断包？」，同一应用运行期最多提示一次、不跨启动持久化，不无限重载。
 
 #### 已知限制（诊断包）
@@ -433,7 +433,7 @@
 - 性能与可访问性约束：只动画 `transform` / `opacity`（小元素颜色/边框过渡保留），不对 `width`/`height`/`top`/`left`/`margin`/`padding`/`box-shadow`/`filter`/`backdrop-filter` 做动画；同时动画节点不超过 20；交错数量与总延迟有上限；退场动画清理定时器与监听；搜索与设置输入不做强制重排或昂贵重排；焦点环不被动画削弱，隐藏元素不可聚焦，无每秒 3 次以上闪烁；紧凑布局、高对比度、100%–125% 缩放与最小窗口 900×600 下无裁切、无横向滚动条、无文字重叠。
 - 设置页布局与滚动稳定性约定：开关行 `.switch-row` 建立自身定位上下文，根文档（`html, body`）锁定滚动；切换设置页全部 17 个开关（含快捷更新类开关）后，根滚动位置保持为 0，文档不出现整页纵向溢出，设置视图紧贴顶栏、不残留 `transform`，避免开关切换引发整页滚动、页面漂移或白屏。
 - 验证方式：
-  - 自动化：`npx playwright test tests/e2e/motion.spec.js` 覆盖关键帧时长与缓动、卡片交错、搜索不重播、视图切换、空状态、9 个弹窗按钮/遮罩/Esc 与快速开关、`animationend` 缺失兜底、`prefers-reduced-motion`、收藏局部更新与刷新类操作（收藏、删除、新建/编辑、批量导入、方案导入、恢复备份、恢复默认）不重播卡片入场、17 个设置开关切换后根滚动为 0 且无整页溢出/漂移，以及长列表 900×600 与紧凑/高对比布局；`npx playwright test tests/e2e/mvp-2.3.0.spec.js` 覆盖专注模式拦截与应急退出、副屏遮挡、壳会话重开与 24h 过期、考前自检与硬阻断、无页面桥接及加载失败重试；`npx playwright test tests/e2e/system-sound.spec.js` 覆盖提示音的 Windows 子进程实现与异常兜底、退出考试 / 更新下载完成两条触发路径；`npx playwright test tests/e2e/diagnostic-bundle.spec.js` 覆盖诊断包脱敏、日志过滤/5 MB 截断、完整生成与 zip 校验、截图勾选/风险确认/失败、取消与原子失败、只读损坏标记、临时目录清理、错误对话框入口与去重，以及主进程/渲染进程/主界面崩溃提示时机；相关回归可执行 `exam-window.spec.js`、`features.spec.js`、`home.spec.js`、`settings.spec.js`、`profile-file.spec.js`。
+  - 自动化：`npx playwright test tests/e2e/motion.spec.js` 覆盖关键帧时长与缓动、卡片交错、搜索不重播、视图切换、空状态、9 个弹窗按钮/遮罩/Esc 与快速开关、`animationend` 缺失兜底、`prefers-reduced-motion`、收藏局部更新与刷新类操作（收藏、删除、新建/编辑、批量导入、方案导入、恢复备份、恢复默认）不重播卡片入场、17 个设置开关切换后根滚动为 0 且无整页溢出/漂移，以及长列表 900×600 与紧凑/高对比布局；`npx playwright test tests/e2e/mvp-2.3.0.spec.js` 覆盖专注模式拦截与应急退出、副屏遮挡、壳会话重开与 24h 过期、考前自检与硬阻断、无页面桥接及加载失败重试；`npx playwright test tests/e2e/system-sound.spec.js` 覆盖提示音的 Windows 子进程实现与异常兜底、退出考试 / 更新下载完成两条触发路径；`npx playwright test tests/e2e/diagnostic-bundle.spec.js` 覆盖诊断包脱敏（含 URL 编码目录、JSON 形态凭据与占位符保护）、日志过滤/5 MB 截断、完整生成与 zip 校验、截图勾选/风险确认/失败、取消/并发互斥与原子失败、只读损坏标记、临时目录清理、错误对话框入口与去重（含错误分类），以及主进程/渲染进程/主界面崩溃提示时机；相关回归可执行 `exam-window.spec.js`、`features.spec.js`、`home.spec.js`、`settings.spec.js`、`profile-file.spec.js`。
   - 手工检查：首屏启动与主界面/设置互切无白闪、无延迟感；筛选/排序/视图切换与删除/导入/收藏/恢复操作无整列表闪烁；9 个弹窗快速重复开关无残留遮罩且焦点回到触发控件；系统开启“减弱动效”后无可见动画且功能正常；900×600 最小窗口、紧凑/高对比、100%/110%/125% 缩放下无横向滚动条或文字重叠。
 
 ## 技术栈
@@ -556,7 +556,7 @@ npm run test:e2e
   - 2.3.0 客户端 MVP（`mvp-2.3.0.spec.js`）：专注模式拦截 Alt+Tab / Win / Alt+F4 / Ctrl+Esc / F12 且不判违规不强制交卷、副屏遮挡窗口创建与清理、壳会话字段与异常退出 24 小时内重开、超过 24 小时过期清理、正常退出与页面自行关闭窗口（交卷）清理、考前自检七项结果与只读报告、投屏警告/远控与远程桌面硬阻断、切换考试不回填旧检测结果、断网时页面计时不被冻结且不弹阻塞提示、无页面桥接与页面浏览器独立可用、加载失败重试；
   - 考试包（`exam-package.spec.js`）：数据层格式/字段白名单与黑名单/版本比较/时间窗口/覆盖追加与同 URL 幂等/原子失败/旧格式兼容与旧解析器拒绝新包；Electron 侧导出表单、mock 更新服务下载成功/版本不一致/下载失败/校验失败/取消/回读校验失败/临时目录与 `.part` 清理、zip 结构与哈希；`--exam-package` 接受 zip 与目录、无自定义考试直接覆盖、覆盖/追加/取消、设置快照与运行时生效、直达考试与时间窗口提示、旧格式兼容与引导、损坏/路径穿越/清单不一致/版本过高、考试中与更新中阻断、第二实例与重复导入；
   - 考试包 Windows 用例（`exam-package-windows.spec.js`，仅 Windows CI 执行）：用测试桩验证 `start-exam.ps1` 的格式/哈希/时间窗口校验、版本矩阵（全新安装、升级、同版本/高版本跳过、无法识别、旧版运行中、安装失败/结果校验失败）、UAC 拒绝提示、并发互斥、含空格/中文/`& ' # ! %` 路径的校验与启动参数引号、`一键开考.cmd` 纯 ASCII 与入口、压缩包内直接双击缺 `start-exam.ps1` 时的提示与退出码 2、篡改引导脚本/安装包时中止；真实 UAC、资源管理器压缩包内直接双击的真实解压行为与 NSIS 静默安装需在 Windows 实机人工确认；
-  - 诊断包（`diagnostic-bundle.spec.js`）：数据层脱敏规则（用户目录/用户名/主机名/UNC/IPv4/IPv6/MAC/凭据/URL 与版本/错误码保留）、24 小时过滤/损坏行包装/引导日志脱敏、超 5 MB 按时间保留最新与统计；Electron 侧设置页入口/隐私说明/旧版导出文案、完整生成与 zip 清单/SHA256SUMS/README/只读不可变、截图默认不包含/风险确认/成功 PNG/截图失败不阻断、5 MB 截断成功页提示、生成中取消/保存框取消/ENOSPC/EACCES/校验失败/临时目录失败/zip 失败/rename 失败原子清理且保留已有目标、设置/会话损坏与日志不可读标记、启动清理过期临时目录、错误对话框入口与 10 分钟签名去重、主进程异常退出提示一次/生成入口/正常退出不提示/崩溃循环保护/自动重开优先延后提示、渲染进程崩溃自动恢复后首页提示条、连续崩溃 >2 与加载失败原生诊断流程可返回、主界面渲染进程崩溃 home-crash 提示；
+  - 诊断包（`diagnostic-bundle.spec.js`）：数据层脱敏规则（用户目录含 URL 编码/用户名/主机名/UNC/IPv4/IPv6/MAC/凭据与 JSON 形态凭据/URL/占位符保护/动态键与版本/错误码保留）、24 小时过滤/损坏行包装/引导日志脱敏、超长行截断与回退不泄露凭据、只读快照不改源文件、超 5 MB 按时间保留最新与统计；Electron 侧设置页入口/隐私说明/旧版导出文案、完整生成与 zip 清单/SHA256SUMS/README/只读不可变、截图默认不包含/风险确认/成功 PNG/截图失败不阻断、5 MB 截断成功页提示、生成中取消/保存框取消/并发互斥/ENOSPC/EACCES/校验失败/临时目录失败/zip 失败/rename 失败原子清理且保留已有目标、设置/会话损坏与日志不可读标记、启动清理过期临时目录、错误对话框入口与 10 分钟签名去重（含 `errorCategory`）、主进程异常退出提示一次/生成入口/正常退出不提示/崩溃循环保护/自动重开优先延后提示、渲染进程崩溃自动恢复后首页提示条、连续崩溃 >2 与加载失败原生诊断流程可返回、主界面渲染进程崩溃 home-crash 提示；
   - 更新 Worker：用内存 R2 绑定直接调用 Worker `fetch`，覆盖健康检查、CORS、旧通道地址 302、`latest.yml` 解析、HEAD、Range 断点续传、非法文件名与 404/405/416 响应。
 - 构建检查：`npm run test:build:app` 用 electron-builder 生成免安装目录，`npm run test:build:worker` 用 `wrangler deploy --dry-run` 验证 Worker 能打包；CI 在跑用例前会依次执行两者。
 - 测试进程会设置 `EXAM_E2E=1`，跳过 UAC 提权、自动更新与置顶巡检脚本，并为每个用例使用独立临时数据目录；正常启动不受影响。

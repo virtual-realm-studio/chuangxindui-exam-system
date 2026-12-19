@@ -28,6 +28,7 @@ const {
 const examPackage = require('../../exam-package');
 const redaction = require('../../diagnostic-redact');
 const diagnosticBundle = require('../../diagnostic-bundle');
+const store = require('../../store');
 const shellSession = require('../../session');
 
 let app;
@@ -254,6 +255,30 @@ test('脱敏规则：用户目录/用户名/主机名/UNC/IP/MAC/凭据/URL 且�
   expect(redaction.isSensitiveKey('accessToken')).toBe(true);
   expect(redaction.isSensitiveKey('Set-Cookie')).toBe(true);
   expect(redaction.isSensitiveKey('exitCodeHash')).toBe(false);
+
+  // URL 编码用户目录、JSON 形态凭据文本与常见 API Key 键名
+  expect(redact('C%3A%5CUsers%5CAlice%5Csecret.txt')).toBe('<USER_HOME>%5Csecret.txt');
+  expect(redact('C:%5CUsers%5CAlice%5Csecret.txt')).not.toContain('Alice');
+  expect(redact('%2Fhome%2FAlice%2Fsecret.txt')).not.toContain('Alice');
+  expect(redact('{"password":"hunter2","token":"abc"}')).toBe(
+    '{"password":"<REDACTED>","token":"<REDACTED>"}'
+  );
+  expect(redact('x-api-key=key123 secret_key=abc accessToken: "zzz"')).not.toContain('key123');
+  expect(redact('x-api-key=key123 secret_key=abc accessToken: "zzz"')).not.toContain('zzz');
+  // 已生成占位符不被后续用户名/主机名规则二次改写
+  const collisionCtx = redaction.createContext({
+    username: 'Alice',
+    hostname: 'user',
+    homedir: 'C:\\Users\\Alice',
+    envHostname: ''
+  });
+  expect(redaction.redactString('Alice', collisionCtx)).toBe('<USER>');
+  // 动态对象键中的敏感路径同样脱敏；敏感键仍整键删除
+  const dynamicKeys = redaction.redactValue(
+    { 'C:\\Users\\Alice\\k': 'v', password: 'p', normal: 'x' },
+    ctx
+  );
+  expect(Object.keys(dynamicKeys).sort()).toEqual(['<USER_HOME>\\k', 'normal']);
 });
 
 test('日志处理：24 小时过滤、损坏行包装与引导日志脱敏', () => {
@@ -415,6 +440,97 @@ test('日志处理：超过 5 MB 时按时间保留最新条目并记录截断�
     expect(audit.oldestIncludedAt).toBeTruthy();
   } finally {
     removeDir(dir);
+  }
+});
+
+test('日志超长行截断与回退不泄露原始凭据；缺失源与只读快照不修改源文件', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cxd-diag-long-'));
+  const snapshotDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cxd-diag-snapshot-'));
+  const previousDataDir = process.env.EXAM_DATA_DIR;
+  try {
+    const now = Date.now();
+    const auditPath = path.join(dir, 'audit.log');
+    const runtimePath = path.join(dir, 'runtime.log');
+    const bootstrapPath = path.join(dir, 'package-bootstrap.log');
+    const detail = {};
+    for (let i = 0; i < 12; i += 1) {
+      detail[`k${i}`] = `${i === 0 ? 'password=p@ss-SECRET ' : ''}${'x'.repeat(7000)}`;
+    }
+    fs.writeFileSync(
+      auditPath,
+      JSON.stringify({ time: now - 1000, event: 'huge-line', detail }) + '\n',
+      'utf8'
+    );
+    const ctx = redaction.createContext({
+      username: 'Alice',
+      hostname: 'DESKTOP-ABC123',
+      homedir: 'C:\\Users\\Alice',
+      envHostname: 'DESKTOP-ABC123'
+    });
+    const result = diagnosticBundle.processLogs({
+      nowMs: now,
+      ctx,
+      logPaths: { audit: auditPath, runtime: runtimePath, bootstrap: bootstrapPath }
+    });
+    const text = result.contents.audit.toString('utf8');
+    expect(text).not.toContain('p@ss-SECRET');
+    const line = text.trim();
+    expect(Buffer.byteLength(line, 'utf8')).toBeLessThanOrEqual(64 * 1024);
+    expect(() => JSON.parse(line)).not.toThrow();
+    expect(JSON.parse(line).event).toBe('huge-line');
+    expect(result.logs[0].includedEntries).toBe(1);
+    expect(result.logs[1].present).toBe(false);
+    expect(result.logs[1].readStatus).toBe('missing');
+    expect(result.logs[2].present).toBe(false);
+    expect(result.logs[2].readStatus).toBe('missing');
+    expect(result.contents.bootstrap).toBe(null);
+
+    process.env.EXAM_DATA_DIR = snapshotDir;
+    const sessionPath = shellSession.sessionFile();
+    const missing = shellSession.readSessionSnapshot({ now });
+    expect(missing.status).toBe('missing');
+    expect(missing.present).toBe(false);
+    expect(fs.existsSync(sessionPath)).toBe(false);
+
+    fs.writeFileSync(sessionPath, 'not-a-json-session', 'utf8');
+    const corrupt = shellSession.readSessionSnapshot({ now });
+    expect(corrupt.status).toBe('corrupt');
+    expect(fs.readFileSync(sessionPath, 'utf8')).toBe('not-a-json-session');
+
+    fs.writeFileSync(
+      sessionPath,
+      JSON.stringify({
+        version: 1,
+        examId: 'expired-exam',
+        url: 'https://kh.cxdx.dpdns.org/exam',
+        name: '过期考试',
+        startedAt: now - 25 * 3600 * 1000,
+        updatedAt: now - 25 * 3600 * 1000,
+        exitCodeHash: shellSession.hashExitCode('active')
+      }),
+      'utf8'
+    );
+    const expired = shellSession.readSessionSnapshot({ now });
+    expect(expired.status).toBe('expired');
+    expect(expired.expired).toBe(true);
+    expect(expired.resumable).toBe(false);
+    expect(fs.existsSync(sessionPath)).toBe(true);
+
+    const dataPath = path.join(snapshotDir, 'data.json');
+    fs.writeFileSync(dataPath, '{"version":1,"theme":', 'utf8');
+    const snapshot = store.getDiagnosticSettingsSnapshot();
+    expect(snapshot.readStatus).toBe('corrupt');
+    expect(snapshot.settings).toBe(null);
+    expect(fs.readFileSync(dataPath, 'utf8')).toBe('{"version":1,"theme":');
+    expect(fs.readdirSync(snapshotDir).filter((name) => name.includes('.bak-'))).toEqual([]);
+  } finally {
+    if (previousDataDir === undefined) {
+      delete process.env.EXAM_DATA_DIR;
+    } else {
+      process.env.EXAM_DATA_DIR = previousDataDir;
+    }
+    removeDir(dir);
+    removeDir(snapshotDir);
   }
 });
 
@@ -602,6 +718,7 @@ test('设置页入口、隐私说明、旧版导出文案与完整生成（脱�
   expect(manifest.appVersion).toBe('2.4.0');
   expect(manifest.timezone).toBe('Asia/Shanghai');
   expect(manifest.trigger).toBe('settings');
+  expect(manifest.errorCategory).toBe(null);
   expect(manifest.createdAt).toMatch(/\+08:00$/);
   expect(manifest.autoUpload).toBe(false);
   expect(manifest.exclusions).toEqual([
@@ -1016,6 +1133,34 @@ test('生成中取消、保存框取消与各类失败均原子清理且不破�
   expect(files.has('diagnostic-manifest.json')).toBe(true);
 });
 
+test('并发触发只启动一个诊断包任务，其余返回任务进行中提示', async () => {
+  await launch();
+  const tempBefore = listTempLeftovers();
+  await app.evaluate(() => {
+    process.env.EXAM_DIAGNOSTIC_TEST_DELAY_MS = '500';
+  });
+  try {
+    const target = path.join(dataDir, 'concurrent-output');
+    await setSavePath(app, target);
+    const results = await page.evaluate(() =>
+      Promise.all([
+        window.homeAPI.generateDiagnosticBundle({ trigger: 'settings', includeScreenshot: false }),
+        window.homeAPI.generateDiagnosticBundle({ trigger: 'settings', includeScreenshot: false })
+      ])
+    );
+    expect(results.filter((item) => item && item.ok).length).toBe(1);
+    expect(
+      results.some((item) => item && !item.ok && item.error === '已有诊断包任务正在进行，请稍候')
+    ).toBe(true);
+    expect(listTempLeftovers()).toEqual(tempBefore);
+    expect(listPartFiles(dataDir)).toEqual([]);
+  } finally {
+    await app.evaluate(() => {
+      process.env.EXAM_DIAGNOSTIC_TEST_DELAY_MS = '0';
+    });
+  }
+});
+
 /* =========================================================
    E2E：只读与部分数据损坏
    ========================================================= */
@@ -1023,6 +1168,9 @@ test('生成中取消、保存框取消与各类失败均原子清理且不破�
 test('设置/会话损坏与日志不可读仍生成并在清单标记，不改动源文件', async () => {
   await launch();
   await openDiagnosticModal();
+  // 等设置页 lastView 异步保存完成后再写入损坏数据，避免界面自身写回覆盖测试夹具
+  await expect.poll(() => readData(dataDir).lastView).toBe('settings');
+  await page.waitForTimeout(150);
   const dataPath = path.join(dataDir, 'data.json');
   const sessionPath = path.join(dataDir, 'session.json');
   const runtimePath = path.join(dataDir, 'logs', 'runtime.log');
@@ -1115,7 +1263,15 @@ test('可反馈错误对话框增加「生成诊断包…」入口且同一错�
   expect(firstDialog.defaultId).toBe(0);
   await expect(page.locator('#diagnosticBundleModal')).toBeVisible();
   await expect(page.locator('#diagnosticBundleTitle')).toHaveText('生成诊断包');
-  await page.click('#btnDiagnosticCancel');
+  const errorTarget = path.join(dataDir, 'error-trigger-output');
+  await setSavePath(app, errorTarget);
+  await page.click('#btnDiagnosticSubmit');
+  await expect(page.locator('#diagnosticBundleSuccessView')).toBeVisible({ timeout: 20 * 1000 });
+  const errorFiles = readZipEntries(`${errorTarget}.zip`);
+  const errorManifest = JSON.parse(textOf(errorFiles, 'diagnostic-manifest.json'));
+  expect(errorManifest.trigger).toBe('home-error');
+  expect(errorManifest.errorCategory).toBe('config-import');
+  await page.click('#btnDiagnosticSuccessClose');
   await expect(page.locator('#diagnosticBundleModal')).toBeHidden();
 
   const dialogCountBefore = (await getDialogs(app)).length;
@@ -1159,7 +1315,7 @@ test('主进程异常退出：下次启动提示一次，选择忽略后正常�
   expect(prompt.message).toBe('上次运行未正常结束。是否生成诊断包反馈给组织者？');
   expect(prompt.detail).toContain('生成前会展示收集范围与隐私说明');
   expect(prompt.buttons).toEqual(['生成诊断包…', '忽略']);
-  expect(prompt.defaultId).toBe(0);
+  expect(prompt.defaultId).toBe(1);
   expect(prompt.cancelId).toBe(1);
 
   const diagState = JSON.parse(fs.readFileSync(path.join(dataDir, 'diagnostic-state.json'), 'utf8'));

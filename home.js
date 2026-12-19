@@ -6276,12 +6276,14 @@
       .then(function () {
         return api.generateDiagnosticBundle({
           includeScreenshot: Boolean(includeScreenshot),
-          trigger: state.diagnosticTrigger
+          trigger: state.diagnosticTrigger,
+          category: state.diagnosticCategory
         });
       })
       .then(function (res) {
         state.diagnosticBusy = false;
         if (res && res.cancelled && !res.error) {
+          resetDiagnosticForm(false);
           setDiagnosticView('form');
           if (dom.btnDiagnosticSubmit) {
             dom.btnDiagnosticSubmit.focus();

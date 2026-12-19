@@ -2347,6 +2347,7 @@ html[data-density="compact"] .settings-group {
   border-radius: var(--radius-sm, 8px);
   font-size: 12.5px;
   line-height: 1.55;
+  white-space: pre-line;
   color: var(--danger, #dc2626);
   background: color-mix(in srgb, var(--danger, #dc2626) 10%, transparent);
 }
