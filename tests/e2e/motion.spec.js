@@ -860,7 +860,25 @@ test.describe('主界面与设置页动效', () => {
         row.textContent.trim()
       )
     );
-    expect(labels).toHaveLength(17);
+    expect(labels).toEqual([
+      '紧凑布局',
+      '高对比度',
+      '记住窗口位置与上次页面',
+      '启动后最小化到托盘',
+      '启动时最大化',
+      '开机自启动',
+      '跳过进入考试确认弹窗',
+      '全屏置顶巡检',
+      '键盘锁定',
+      '关闭窗口时提示已隐藏到托盘',
+      '退出考试时提示仍在托盘运行',
+      '通知静音（禁用系统提示音）',
+      '退出考试时播放提示音',
+      '更新下载完成时播放提示音',
+      '发现更新后自动下载',
+      '退出应用时自动安装已下载更新',
+      '自动备份'
+    ]);
 
     for (const label of labels) {
       const row = page.locator('#viewSettings .switch-row').filter({ hasText: label }).first();
