@@ -333,11 +333,6 @@ function checkClockSkew(url, now) {
         response.on('data', () => {});
         response.on('error', () => {});
       }
-      try {
-        request.abort();
-      } catch (err) {
-        // 忽略中止失败
-      }
       if (!dateValue) {
         finish({ ok: false, message: '考试站点未返回时间信息，无法校验系统时间' });
         return;

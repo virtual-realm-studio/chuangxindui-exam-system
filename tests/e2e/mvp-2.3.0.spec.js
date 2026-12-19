@@ -496,6 +496,10 @@ test.describe('2.3.0 客户端 MVP', () => {
       'data-status',
       'ok'
     );
+    await expect(page.locator('#preflightList .preflight-item[data-id="time"]')).toHaveAttribute(
+      'data-status',
+      'ok'
+    );
     await expect(page.locator('#btnPreflightEnter')).toBeEnabled();
     expect(readAudit().some((entry) => entry.event === 'preflight-check')).toBe(true);
 
