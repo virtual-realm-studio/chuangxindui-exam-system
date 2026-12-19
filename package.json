@@ -36,6 +36,7 @@
       "home-preload.js",
       "exam-window.js",
       "store.js",
+      "system-sound.js",
       "tray.js",
       "net-diagnostics.js"
     ],

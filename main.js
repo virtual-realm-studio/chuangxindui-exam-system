@@ -21,6 +21,7 @@ const { createTray } = require('./tray');
 const { scheduleUpdateCheck, checkForUpdatesNow } = require('./updater');
 const updateWindow = require('./update-window');
 const { checkUrlReachable } = require('./net-diagnostics');
+const { systemSound } = require('./system-sound');
 
 // 默认移除远程调试端口，除非显式允许（考试环境禁止调试）
 const ALLOW_REMOTE_DEBUG_ENV = 'EXAM_ALLOW_REMOTE_DEBUG';
@@ -974,11 +975,8 @@ function restoreMainWindow() {
 }
 
 function beepSystemSound() {
-  try {
-    shell.beep();
-  } catch (err) {
-    console.warn('[main] 播放提示音失败：', err && err.message ? err.message : err);
-  }
+  // Windows 下由独立子进程异步播放，避免 shell.beep() 在主进程主线程同步播放阻塞窗口消息循环
+  systemSound.play();
 }
 
 function playUpdateDoneSound() {
