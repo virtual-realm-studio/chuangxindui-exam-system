@@ -113,7 +113,8 @@
     runtimeLogLoading: false,
     lastFocused: null,
     settingsIntroPlayed: false,
-    pendingGridViewAnim: false
+    pendingGridViewAnim: false,
+    examOrder: []
   };
 
   var dom = {};
@@ -123,6 +124,7 @@
   var settingsQuickTimer = 0;
   var settingsRevealTimer = 0;
   var lastSettingsSearchAt = 0;
+  var localUpdateTimer = 0;
   var modalCloseStates = new WeakMap();
   var modalReturnFocus = new WeakMap();
 
@@ -530,6 +532,7 @@
 
     var name = typeof raw.name === 'string' && raw.name.trim() ? raw.name : '未命名考试';
     var createdAt = typeof raw.createdAt === 'number' && isFinite(raw.createdAt) ? raw.createdAt : 0;
+    var lastUsedAt = typeof raw.lastUsedAt === 'number' && isFinite(raw.lastUsedAt) ? raw.lastUsedAt : 0;
 
     return {
       id: id,
@@ -537,6 +540,7 @@
       url: typeof raw.url === 'string' ? raw.url : '',
       icon: typeof raw.icon === 'string' ? raw.icon.trim() : '',
       createdAt: createdAt,
+      lastUsedAt: lastUsedAt,
       builtin: raw.builtin === true || id === BUILTIN_ID,
       group: typeof raw.group === 'string' ? raw.group.trim() : '',
       tags: normalizeTags(raw.tags),
@@ -569,7 +573,79 @@
     return builtin.concat(custom);
   }
 
-  function refreshState() {
+  function buildCustomExamOrder(rawOrder, exams) {
+    var existing = Object.create(null);
+    var seen = Object.create(null);
+    var result = [];
+
+    exams.forEach(function (exam) {
+      existing[exam.id] = true;
+    });
+    if (Array.isArray(rawOrder)) {
+      rawOrder.forEach(function (id) {
+        if (typeof id === 'string' && existing[id] && !seen[id]) {
+          seen[id] = true;
+          result.push(id);
+        }
+      });
+    }
+    exams
+      .filter(function (exam) {
+        return !seen[exam.id];
+      })
+      .slice()
+      .sort(function (a, b) {
+        return (b.createdAt || 0) - (a.createdAt || 0);
+      })
+      .forEach(function (exam) {
+        result.push(exam.id);
+      });
+    return result;
+  }
+
+  // 与 store.sortCustomExams 保持一致：收藏收藏项只做稳定置顶，其余顺序不变
+  function sortCustomExamsForState(list) {
+    var custom = list.slice();
+
+    if (state.examSort === 'name') {
+      custom.sort(function (a, b) {
+        var byName = a.name.localeCompare(b.name, 'zh-CN');
+        return byName !== 0 ? byName : (b.createdAt || 0) - (a.createdAt || 0);
+      });
+    } else if (state.examSort === 'recent') {
+      custom.sort(function (a, b) {
+        var byRecent = (b.lastUsedAt || 0) - (a.lastUsedAt || 0);
+        return byRecent !== 0 ? byRecent : (b.createdAt || 0) - (a.createdAt || 0);
+      });
+    } else {
+      var order = buildCustomExamOrder(state.examOrder, custom);
+      var index = Object.create(null);
+      order.forEach(function (id, position) {
+        index[id] = position;
+      });
+      custom.sort(function (a, b) {
+        var left = index[a.id] !== undefined ? index[a.id] : Number.MAX_SAFE_INTEGER;
+        var right = index[b.id] !== undefined ? index[b.id] : Number.MAX_SAFE_INTEGER;
+        if (left !== right) {
+          return left - right;
+        }
+        return (b.createdAt || 0) - (a.createdAt || 0);
+      });
+    }
+
+    var favorites = [];
+    var normal = [];
+    custom.forEach(function (exam) {
+      if (exam.favorite === true) {
+        favorites.push(exam);
+      } else {
+        normal.push(exam);
+      }
+    });
+    return favorites.concat(normal);
+  }
+
+  function refreshState(options) {
     if (!api || typeof api.getState !== 'function') {
       showFatal();
       renderExams();
@@ -581,7 +657,7 @@
         return api.getState();
       })
       .then(function (snapshot) {
-        applySnapshot(snapshot);
+        applySnapshot(snapshot, options);
       })
       .catch(function () {
         toast('读取考试列表失败，请重试', 'error');
@@ -589,10 +665,12 @@
       });
   }
 
-  function applySnapshot(snapshot) {
+  function applySnapshot(snapshot, options) {
     if (!snapshot || typeof snapshot !== 'object') {
       return;
     }
+
+    var animateList = !state.bootstrapped || Boolean(options && options.animateList);
 
     applyTheme(snapshot.theme);
     applyAccentColor(snapshot.accentColor);
@@ -618,10 +696,11 @@
     applyNotifications(snapshot.notifications);
     state.lastView = snapshot.lastView === 'settings' ? 'settings' : 'home';
 
+    state.examOrder = Array.isArray(snapshot.examOrder) ? snapshot.examOrder.slice() : [];
     state.exams = normalizeExams(snapshot.exams);
     applyExamSort(snapshot.examSort);
     syncFilterOptions();
-    renderExams('refresh');
+    renderExams(animateList ? 'refresh' : 'none');
 
     if (!state.bootstrapped) {
       state.bootstrapped = true;
@@ -724,7 +803,7 @@
   }
 
   function renderExams(options) {
-    var mode = typeof options === 'string' ? options : options && options.mode ? options.mode : 'refresh';
+    var mode = typeof options === 'string' ? options : options && options.mode ? options.mode : 'none';
     var frag = document.createDocumentFragment();
     var query = state.searchQuery ? state.searchQuery.toLowerCase() : '';
     var visible = [];
@@ -1704,7 +1783,7 @@
         },
         error: '排序方式设置失败，已恢复原设置',
         after: function () {
-          refreshState();
+          refreshState({ animateList: true });
         }
       },
       sort
@@ -2362,6 +2441,128 @@
     return null;
   }
 
+  function findExamCard(id) {
+    if (!dom.examGrid) {
+      return null;
+    }
+    for (var i = 0; i < dom.examGrid.children.length; i += 1) {
+      if (dom.examGrid.children[i].dataset.id === id) {
+        return dom.examGrid.children[i];
+      }
+    }
+    return null;
+  }
+
+  function updateFavoriteCard(card, exam) {
+    if (!card || !exam) {
+      return;
+    }
+    var favorite = exam.favorite === true;
+    card.classList.toggle('is-favorite', favorite);
+
+    var btn = card.querySelector('[data-action="favorite"]');
+    if (!btn) {
+      return;
+    }
+    btn.disabled = false;
+    btn.classList.toggle('is-favorite', favorite);
+    btn.setAttribute('aria-pressed', favorite ? 'true' : 'false');
+    btn.setAttribute('aria-label', (favorite ? '取消收藏 ' : '收藏置顶 ') + exam.name);
+    btn.title = favorite ? '取消收藏' : '收藏并置顶';
+    btn.replaceChildren(iconStar(favorite));
+  }
+
+  function suppressCardMotion() {
+    if (!dom.examGrid) {
+      return;
+    }
+    // 局部更新（收藏重排）不触发任何卡片过渡或入场动画
+    for (var i = 0; i < dom.examGrid.children.length; i += 1) {
+      var card = dom.examGrid.children[i];
+      if (card.classList.contains('card-enter')) {
+        card.classList.remove('card-enter');
+        card.style.animationDelay = '';
+      }
+    }
+    dom.examGrid.classList.add('is-local-update');
+    if (localUpdateTimer) {
+      window.clearTimeout(localUpdateTimer);
+    }
+    localUpdateTimer = window.setTimeout(function () {
+      localUpdateTimer = 0;
+      if (dom.examGrid) {
+        dom.examGrid.classList.remove('is-local-update');
+      }
+    }, 90);
+  }
+
+  function reorderExamCards() {
+    if (!dom.examGrid) {
+      return;
+    }
+    var query = state.searchQuery ? state.searchQuery.toLowerCase() : '';
+    var desired = [];
+    for (var i = 0; i < state.exams.length; i += 1) {
+      if (examMatchesFilters(state.exams[i], query)) {
+        desired.push(state.exams[i].id);
+      }
+    }
+
+    var nodes = Object.create(null);
+    var children = dom.examGrid.children;
+    for (var j = 0; j < children.length; j += 1) {
+      nodes[children[j].dataset.id] = children[j];
+    }
+    if (desired.length !== children.length) {
+      renderExams('none');
+      return;
+    }
+    for (var k = 0; k < desired.length; k += 1) {
+      if (!nodes[desired[k]]) {
+        renderExams('none');
+        return;
+      }
+    }
+
+    for (var m = 0; m < desired.length; m += 1) {
+      var node = nodes[desired[m]];
+      if (dom.examGrid.children[m] !== node) {
+        if (node.classList.contains('card-enter')) {
+          node.classList.remove('card-enter');
+          node.style.animationDelay = '';
+        }
+        dom.examGrid.insertBefore(node, dom.examGrid.children[m] || null);
+      }
+    }
+  }
+
+  function applyFavoriteLocally(id, favorite) {
+    var exam = findExamById(id);
+    if (!exam) {
+      refreshState();
+      return;
+    }
+    exam.favorite = favorite === true;
+
+    var builtins = [];
+    var custom = [];
+    state.exams.forEach(function (item) {
+      if (item.builtin) {
+        builtins.push(item);
+      } else {
+        custom.push(item);
+      }
+    });
+    state.exams = builtins.concat(sortCustomExamsForState(custom));
+
+    suppressCardMotion();
+    var card = findExamCard(id);
+    if (card) {
+      updateFavoriteCard(card, exam);
+    }
+    reorderExamCards();
+  }
+
   function handleToggleFavorite(id, btn) {
     if (state.favoriteBusyId) {
       return;
@@ -2387,11 +2588,11 @@
       })
       .then(function (res) {
         if (res && res.ok) {
-          return refreshState().then(function () {
-            var message = next ? '已收藏并置顶' : '已取消收藏';
-            toast(message, 'success');
-            announce(message);
-          });
+          applyFavoriteLocally(id, next);
+          var message = next ? '已收藏并置顶' : '已取消收藏';
+          toast(message, 'success');
+          announce(message);
+          return;
         }
         toast(pickError(res), 'error');
         if (btn) {
@@ -2406,6 +2607,9 @@
       })
       .then(function () {
         state.favoriteBusyId = null;
+        if (btn) {
+          btn.disabled = false;
+        }
       });
   }
 

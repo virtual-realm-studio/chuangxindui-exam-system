@@ -595,7 +595,7 @@ test.describe('主界面与设置页动效', () => {
     await expect.poll(() => readData(dataDir).exams.find((exam) => exam.id === 'motion-exam-2').favorite).toBe(false);
   });
 
-  test.fixme('收藏切换不应重播全部卡片入场动画（已知缺陷，待修复后启用）', async () => {
+  test('收藏切换不应重播全部卡片入场动画', async () => {
     await page.locator('.exam-card:not(.is-builtin) [data-action="favorite"]').first().click();
     await page.waitForTimeout(40);
     const state = await page.evaluate(() => ({

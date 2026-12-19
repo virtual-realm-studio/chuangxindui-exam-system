@@ -718,6 +718,11 @@ input {
   animation: card-in 180ms var(--ease-enter) backwards;
 }
 
+.exam-grid.is-local-update .exam-card {
+  transition: none !important;
+  animation: none !important;
+}
+
 @keyframes card-in {
   from {
     opacity: 0;
