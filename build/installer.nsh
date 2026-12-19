@@ -55,6 +55,12 @@
 
   ; electron-builder 会先按配置创建两个快捷方式，这里按用户选择删除未勾选项
   !macro customInstall
+    ; 覆盖 electron-builder 默认的 "%1" 打开命令：双击 .cxdprofile 时以 --profile 静默导入
+    WriteRegStr SHELL_CONTEXT "Software\Classes\创新队考试配置方案\shell" "" "open"
+    WriteRegStr SHELL_CONTEXT "Software\Classes\创新队考试配置方案\shell\open" "" "使用创新队考试系统导入配置方案"
+    WriteRegStr SHELL_CONTEXT "Software\Classes\创新队考试配置方案\shell\open\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --profile "%1"'
+    System::Call 'shell32::SHChangeNotify(i, i, i, i) v (0x08000000, 0, 0, 0)'
+
     ${ifNot} ${Silent}
     ${andIfNot} ${isUpdated}
       ${if} $createDesktopShortcutChoice != "1"

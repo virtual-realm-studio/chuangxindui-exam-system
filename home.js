@@ -430,6 +430,15 @@
 
     try {
       var unsubscribe = api.onImportResult(function (payload) {
+        if (payload && payload.kind === 'profile') {
+          var rawCount = Number(payload.examCount);
+          var examCount = isFinite(rawCount) && rawCount >= 0 ? Math.floor(rawCount) : 0;
+          refreshState().then(function () {
+            toast('已导入考试方案（共 ' + examCount + ' 个自定义考试）', 'success');
+          });
+          return;
+        }
+
         var status = payload && payload.status === 'updated' ? 'updated' : 'imported';
         var name = payload && typeof payload.name === 'string' ? payload.name : '';
 

@@ -45,6 +45,12 @@
         "name": "创新队考试配置",
         "description": "创新队考试系统考试配置文件",
         "role": "Editor"
+      },
+      {
+        "ext": "cxdprofile",
+        "name": "创新队考试配置方案",
+        "description": "创新队考试配置方案",
+        "role": "Editor"
       }
     ],
     "publish": [

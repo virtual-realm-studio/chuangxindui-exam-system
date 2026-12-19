@@ -62,11 +62,12 @@ async function launchApp(options = {}) {
     timeout: 60 * 1000
   });
 
+  // 尽早接管原生对话框，避免冷启动错误提示先于测试桩弹出而阻塞
+  await stubDialogs(app);
+
   const page = await app.firstWindow();
   await page.waitForLoadState('domcontentloaded');
   await page.waitForFunction(() => document.querySelectorAll('.exam-card').length > 0);
-
-  await stubDialogs(app);
 
   return { app, page, dataDir };
 }

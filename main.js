@@ -67,6 +67,8 @@ const CSV_FILE_FILTER = [{ name: '考试批量导入 CSV', extensions: ['csv'] }
 // 诊断信息导出
 const DIAG_FILE_FILTER = [{ name: '诊断信息文本', extensions: ['txt'] }];
 const IMPORT_EXAM_BLOCKED_BODY = '考试进行中，无法导入考试配置';
+const PROFILE_IMPORT_BLOCKED_EXAM_BODY = '考试进行中，无法导入配置方案';
+const PROFILE_IMPORT_BLOCKED_UPDATE_BODY = '正在更新，暂时无法导入配置方案';
 
 const WINDOW_BACKGROUNDS = {
   light: '#f3f5fa',
@@ -181,17 +183,48 @@ function quotePowerShellLiteral(value) {
   return "'" + String(value).replace(/'/g, "''") + "'";
 }
 
+// 按 Windows 命令行规则引用单个参数，保证空格、引号、&、'、# 与中文路径提权后原样传递
+function quoteWindowsArgument(value) {
+  const text = String(value);
+  if (!text) {
+    return '""';
+  }
+  if (!/[\s"]/.test(text)) {
+    return text;
+  }
+  let result = '"';
+  let backslashes = 0;
+  for (const ch of text) {
+    if (ch === '\\') {
+      backslashes += 1;
+    } else if (ch === '"') {
+      result += '\\'.repeat(backslashes * 2 + 1) + '"';
+      backslashes = 0;
+    } else {
+      if (backslashes) {
+        result += '\\'.repeat(backslashes);
+        backslashes = 0;
+      }
+      result += ch;
+    }
+  }
+  if (backslashes) {
+    result += '\\'.repeat(backslashes * 2);
+  }
+  return result + '"';
+}
+
 // 通过 UAC 以管理员身份重新启动自身；成功返回 true
 function relaunchElevated() {
   const exePath = process.execPath;
   const workingDirectory = isDefaultAppLaunch() ? app.getAppPath() : path.dirname(process.execPath);
-  const argumentList = buildElevatedArguments().map(quotePowerShellLiteral).join(',');
+  const argumentLine = buildElevatedArguments().map(quoteWindowsArgument).join(' ');
   // 提权后的进程不继承测试开关，避免强制分支在子进程再次触发
   const script = [
     '$ErrorActionPreference = "Stop"',
     'Remove-Item Env:EXAM_FORCE_ELEVATION -ErrorAction SilentlyContinue',
     'Remove-Item Env:EXAM_SIMULATE_ELEVATION_FAIL -ErrorAction SilentlyContinue',
-    `$proc = Start-Process -FilePath ${quotePowerShellLiteral(exePath)} -ArgumentList @(${argumentList}) -WorkingDirectory ${quotePowerShellLiteral(workingDirectory)} -Verb RunAs -PassThru`,
+    `$proc = Start-Process -FilePath ${quotePowerShellLiteral(exePath)} -ArgumentList ${quotePowerShellLiteral(argumentLine)} -WorkingDirectory ${quotePowerShellLiteral(workingDirectory)} -Verb RunAs -PassThru`,
     '$null = $proc'
   ].join('; ');
 
@@ -473,6 +506,7 @@ function createHomeWindow(options) {
       win.__restoreMaximized = false;
     }
     win.show();
+    win.focus();
   });
 
   // 主界面只显示本地页面，禁止新窗口与页面跳转
@@ -689,6 +723,30 @@ function showErrorDialog(message, detail) {
   };
   const request = parent ? dialog.showMessageBox(parent, options) : dialog.showMessageBox(options);
   request.catch(() => {});
+}
+
+// 等主界面显示后再挂错误框，保证冷启动失败时先看到主界面
+function showErrorDialogAfterHomeVisible(message, detail) {
+  const win = getHomeWindow();
+  if (!win) {
+    setTimeout(() => showErrorDialogAfterHomeVisible(message, detail), 50);
+    return;
+  }
+  let delivered = false;
+  const deliver = () => {
+    if (delivered) {
+      return;
+    }
+    delivered = true;
+    setTimeout(() => showErrorDialog(message, detail), 150);
+  };
+  if (win.isVisible()) {
+    deliver();
+    return;
+  }
+  win.once('show', deliver);
+  // 极端情况下主界面未能触发 show，仍保证错误可见
+  setTimeout(deliver, 2000);
 }
 
 function onExamClosed() {
@@ -1647,8 +1705,8 @@ async function exportDiagnosticsFile() {
   return { ok: true, path: file };
 }
 
-// 命令行/静默导入配置方案（不弹确认框）
-function importProfileFileSilent(filePath) {
+// 读取并解析配置方案文件：只读校验，不修改本地数据
+function readProfileFile(filePath) {
   if (!filePath || typeof filePath !== 'string') {
     return { ok: false, error: '无法读取配置文件，请确认文件存在' };
   }
@@ -1656,6 +1714,9 @@ function importProfileFileSilent(filePath) {
   try {
     stat = fs.statSync(filePath);
   } catch (err) {
+    if (err && (err.code === 'EACCES' || err.code === 'EPERM')) {
+      return { ok: false, error: '无法读取配置文件，请检查权限后重试' };
+    }
     return { ok: false, error: '无法读取配置文件，请确认文件存在' };
   }
   if (!stat.isFile()) return { ok: false, error: '无法读取配置文件，请确认文件存在' };
@@ -1667,8 +1728,13 @@ function importProfileFileSilent(filePath) {
   } catch (err) {
     return { ok: false, error: '无法读取配置文件，请检查权限后重试' };
   }
-  const parsed = store.parseProfileFile(text);
-  if (!parsed.ok) return { ok: false, error: parsed.error };
+  return store.parseProfileFile(text);
+}
+
+// 命令行/静默导入配置方案（不弹确认框）
+function importProfileFileSilent(filePath) {
+  const parsed = readProfileFile(filePath);
+  if (!parsed.ok) return parsed;
 
   const result = store.importProfile(parsed);
   if (!result || !result.ok) {
@@ -1676,6 +1742,20 @@ function importProfileFileSilent(filePath) {
   }
   store.recordAudit('profile-import', { source: 'cli', examCount: result.examCount });
   return { ok: true, examCount: result.examCount };
+}
+
+// 考试/更新进行中阻止方案导入：托盘可用时通知，不可用时至少写日志
+function notifyProfileImportBlocked(body, reason) {
+  if (appTray) {
+    appTray.notify(body);
+  } else {
+    console.warn('[main] 托盘不可用，无法提示：' + body);
+  }
+  store.recordRuntimeLog('startup', 'profile-import-blocked', {
+    level: 'warn',
+    message: body,
+    detail: { reason, source: 'second-instance' }
+  });
 }
 
 function findExamByTarget(target) {
@@ -1698,7 +1778,8 @@ async function startExamByTarget(target, options) {
   return startExam(exam.id, options);
 }
 
-// 解析命令行参数：--exam <名称或 ID>、--profile <方案文件>、--reset-settings
+// 解析命令行参数：--exam <名称或 ID>、--profile <方案文件>、--reset-settings；
+// 同时兼容“打开方式”或拖到 exe 产生的裸 .cxdprofile 路径（映射为 --profile，已有 --profile 时不重复导入）
 function parseCliOptions(argv) {
   const args = Array.isArray(argv) ? argv : [];
   const result = { exam: '', profile: '', resetSettings: false };
@@ -1722,6 +1803,12 @@ function parseCliOptions(argv) {
       }
     } else if (arg.startsWith('--profile=')) {
       result.profile = arg.slice('--profile='.length);
+    } else if (
+      !result.profile &&
+      !arg.startsWith('--') &&
+      arg.toLowerCase().endsWith(PROFILE_FILE_EXT)
+    ) {
+      result.profile = arg;
     }
   }
 
@@ -1815,6 +1902,7 @@ if (E2E_MODE) {
     getPendingExamFile: () => pendingExamFile,
     flushPendingExamFile: () => queueExamFile(pendingExamFile),
     secondInstance: (argv) => handleSecondInstance(null, argv),
+    setUpdateFlowActive: (active) => setUpdateFlowActive(active),
     trayActivate: () => {
       if (appTray && typeof appTray.activate === 'function') {
         appTray.activate();
@@ -2207,15 +2295,35 @@ app.on('activate', () => {
   handleSecondInstance();
 });
 
-// 第二实例：考试中聚焦考试窗口，更新中聚焦进度窗口，否则显示主界面并导入附带文件
+// 启动初始化完成后才放行第二实例，连续快速双击时按顺序串行处理
+let resolveStartupReady = null;
+const startupReady = new Promise((resolve) => {
+  resolveStartupReady = resolve;
+});
+let secondInstanceQueue = Promise.resolve();
+
 function handleSecondInstance(_event, argv) {
   const args = Array.isArray(argv) ? argv.slice(1) : [];
+  secondInstanceQueue = secondInstanceQueue
+    .then(() => startupReady)
+    .then(() => processSecondInstance(args))
+    .catch((err) => {
+      console.warn('[main] 处理第二实例失败：', err && err.message ? err.message : err);
+    });
+  return secondInstanceQueue;
+}
+
+// 第二实例：考试中聚焦考试窗口，更新中聚焦进度窗口，否则显示主界面并导入附带文件
+function processSecondInstance(args) {
   const file = extractExamFile(args);
   const cli = parseCliOptions(args);
+  const hasProfile = Boolean(cli.profile);
 
   if (getExamWindow()) {
     // 仅在确实携带配置文件时提示「无法导入」，避免快捷方式/普通重启被误报为导入失败
-    if (file && appTray) {
+    if (hasProfile) {
+      notifyProfileImportBlocked(PROFILE_IMPORT_BLOCKED_EXAM_BODY, 'exam');
+    } else if (file && appTray) {
       appTray.notify(IMPORT_EXAM_BLOCKED_BODY);
     }
     focusExam();
@@ -2223,12 +2331,16 @@ function handleSecondInstance(_event, argv) {
   }
   if (updateFlowActive) {
     updateWindow.focusWindow();
+    if (hasProfile) {
+      notifyProfileImportBlocked(PROFILE_IMPORT_BLOCKED_UPDATE_BODY, 'update');
+    }
     return;
   }
 
   if (cli.exam) {
     // 桌面快捷方式/命令行 --exam：直接进入指定考试
     let cliError = '';
+    let profileImported = null;
     if (cli.resetSettings) {
       const resetResult = store.resetSettings();
       store.recordAudit('settings-reset', { source: 'cli' });
@@ -2240,12 +2352,17 @@ function handleSecondInstance(_event, argv) {
       const importResult = importProfileFileSilent(cli.profile);
       if (!importResult || !importResult.ok) {
         cliError = importResult && importResult.error ? importResult.error : '无法导入配置方案';
+      } else {
+        profileImported = importResult;
       }
     }
     recordStartupCli(cli, 'second-instance', cliError);
     if (cli.resetSettings || cli.profile) {
       applyRuntimeSettings();
       scheduleAutoUpdateCheck();
+    }
+    if (profileImported) {
+      sendToHome('home:import-result', { kind: 'profile', examCount: profileImported.examCount });
     }
     startExamByTarget(cli.exam, { skipConfirm: true, from: 'cli' }).then((result) => {
       if (!result || !result.ok) {
@@ -2263,6 +2380,7 @@ function handleSecondInstance(_event, argv) {
 
   if (cli.resetSettings || cli.profile) {
     let cliError = '';
+    let profileImported = null;
     if (cli.resetSettings) {
       const resetResult = store.resetSettings();
       store.recordAudit('settings-reset', { source: 'cli' });
@@ -2274,15 +2392,22 @@ function handleSecondInstance(_event, argv) {
       const importResult = importProfileFileSilent(cli.profile);
       if (!importResult || !importResult.ok) {
         cliError = importResult && importResult.error ? importResult.error : '无法导入配置方案';
+      } else {
+        profileImported = importResult;
       }
     }
     recordStartupCli(cli, 'second-instance', cliError);
     applyRuntimeSettings();
     scheduleAutoUpdateCheck();
     showHomeWindow();
-    sendToHome('home:refresh-state');
+    if (profileImported) {
+      // 主界面收到后先刷新设置与考试列表，再显示一次成功 Toast
+      sendToHome('home:import-result', { kind: 'profile', examCount: profileImported.examCount });
+    } else {
+      sendToHome('home:refresh-state');
+    }
     if (cliError) {
-      showErrorDialog('启动参数处理失败', cliError);
+      showErrorDialogAfterHomeVisible('启动参数处理失败', cliError);
     }
     return;
   }
@@ -2326,6 +2451,7 @@ if (ensureAdministrator()) {
 
         // 命令行参数优先处理：--reset-settings / --profile 在创建窗口前完成
         let startupCliError = '';
+        let startupProfileImport = null;
         if (initialCliOptions.resetSettings) {
           const resetResult = store.resetSettings();
           store.recordAudit('settings-reset', { source: 'cli' });
@@ -2337,6 +2463,8 @@ if (ensureAdministrator()) {
           const importResult = importProfileFileSilent(initialCliOptions.profile);
           if (!importResult || !importResult.ok) {
             startupCliError = importResult && importResult.error ? importResult.error : '无法导入配置方案';
+          } else {
+            startupProfileImport = importResult;
           }
         }
         recordStartupCli(initialCliOptions, 'launch', startupCliError);
@@ -2355,9 +2483,14 @@ if (ensureAdministrator()) {
         // 先建托盘再建主界面：启动最小化到托盘需要据此决定是否显示窗口
         createAppTray();
         const hideOnStart =
-          (store.getStartMinimized() && Boolean(appTray) && !pendingExamFile) ||
-          Boolean(initialCliOptions.exam);
+          (Boolean(initialCliOptions.exam) && !startupCliError) ||
+          (store.getStartMinimized() && Boolean(appTray) && !pendingExamFile &&
+            !initialCliOptions.profile && !startupCliError);
         createHomeWindow({ showOnReady: !hideOnStart });
+        if (startupProfileImport) {
+          // 等主界面加载完成后刷新数据并显示一次成功 Toast
+          sendToHome('home:import-result', { kind: 'profile', examCount: startupProfileImport.examCount });
+        }
         store.recordRuntimeLog('startup', 'app-ready', {
           level: 'info',
           message: '主界面已就绪',
@@ -2375,7 +2508,7 @@ if (ensureAdministrator()) {
         // 启动自动检查：仅自动/仅通知模式调度；内部延迟 5 秒且单次调度
         scheduleAutoUpdateCheck();
         if (startupCliError) {
-          setTimeout(() => showErrorDialog('启动参数处理失败', startupCliError), 100);
+          showErrorDialogAfterHomeVisible('启动参数处理失败', startupCliError);
         } else if (initialCliOptions.exam) {
           startExamByTarget(initialCliOptions.exam, { skipConfirm: true, from: 'cli' })
             .then((result) => {
@@ -2399,6 +2532,9 @@ if (ensureAdministrator()) {
           level: 'error',
           message: '启动初始化失败：' + detail
         });
+      })
+      .finally(() => {
+        resolveStartupReady();
       });
   }
 }
