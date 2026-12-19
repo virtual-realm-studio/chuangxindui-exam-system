@@ -706,6 +706,7 @@ function validatePackageFromPath(packagePath, options) {
 
 function buildCmdScript() {
   // 仅 ASCII 内容，路径由 %~dp0 提供并加引号
+  // 直接在压缩包预览中双击时系统通常只解出本文件，缺少 start-exam.ps1 等文件，需给出明确提示而不是闪退
   return [
     '@echo off',
     'setlocal DisableDelayedExpansion',
@@ -715,8 +716,17 @@ function buildCmdScript() {
     '  pause',
     '  exit /b 1',
     ')',
+    'if not exist "%~dp0start-exam.ps1" (',
+    '  echo start-exam.ps1 was not found in this folder.',
+    '  echo Please extract all files from the exam package zip to a local folder first,',
+    '  echo then double-click this file again.',
+    '  pause',
+    '  exit /b 2',
+    ')',
     '"%PS_EXE%" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0start-exam.ps1"',
-    'exit /b %ERRORLEVEL%',
+    'set "CXD_EXIT_CODE=%ERRORLEVEL%"',
+    'if not "%CXD_EXIT_CODE%"=="0" pause',
+    'exit /b %CXD_EXIT_CODE%',
     ''
   ].join('\r\n');
 }
