@@ -196,6 +196,7 @@ html[data-theme="dark"][data-contrast="high"] {
 html,
 body {
   height: 100%;
+  overflow: hidden;
 }
 
 body {
@@ -1068,6 +1069,7 @@ input {
 }
 
 .switch-row {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 8px;
