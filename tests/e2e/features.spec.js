@@ -16,6 +16,7 @@ const {
   getDialogs,
   windowStates,
   emitExamInput,
+  emergencyExitExam,
   startExam,
   startLocalServer,
   getClosedPortUrl
@@ -75,10 +76,11 @@ function customCardNames() {
   return page.locator('.exam-card:not(.is-builtin) .exam-name-text').allTextContents();
 }
 
-async function exitExamByAltF4() {
+async function exitExamByOrganizer() {
   // 等待全屏切换与页面加载稳定，避免关闭瞬间触发加载中止提示
   await page.waitForTimeout(500);
-  await emitExamInput(app, { key: 'F4', code: 'F4', alt: true, forceFocus: true });
+  const result = await emergencyExitExam(app, { confirm: true });
+  expect(result).toEqual({ prevented: true });
   await expect
     .poll(async () => (await windowStates(app)).filter((state) => state.url.startsWith('http://')).length)
     .toBe(0);
@@ -271,7 +273,7 @@ test('单场防作弊策略修改提示并在进入考试时生效', async () =>
   });
   expect(inputResult).toEqual({ prevented: false });
 
-  await exitExamByAltF4();
+  await exitExamByOrganizer();
 });
 
 test('开启跳过确认后考前须知仍先展示', async () => {
@@ -332,7 +334,7 @@ test('开启跳过确认后考前须知仍先展示', async () => {
     )
     .toBe(true);
 
-  await exitExamByAltF4();
+  await exitExamByOrganizer();
 });
 
 test('分组、标签、收藏置顶与筛选', async () => {
@@ -545,7 +547,7 @@ test('考试页面崩溃后自动恢复并记录日志', async () => {
     })
     .toBe(true);
 
-  await exitExamByAltF4();
+  await exitExamByOrganizer();
 });
 
 test('加载失败提示包含排查建议并记录日志', async () => {
@@ -672,7 +674,7 @@ test('命令行 --exam 启动直接进入指定考试', async () => {
   expect(exam).toBeTruthy();
   expect(home ? home.visible : false).toBe(false);
 
-  await exitExamByAltF4();
+  await exitExamByOrganizer();
 });
 
 test('命令行 --reset-settings 与 --profile 在启动时生效', async () => {

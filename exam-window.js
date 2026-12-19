@@ -1,4 +1,4 @@
-const { BrowserWindow, globalShortcut, dialog } = require('electron');
+const { BrowserWindow, globalShortcut, dialog, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -12,7 +12,8 @@ const E2E_MODE = process.env.EXAM_E2E === '1';
 // Alt+Space 会唤出系统窗口菜单，考试窗口获得焦点期间直接占用
 const SYSTEM_SHORTCUT_GUARDS = ['Alt+Space'];
 
-const MODIFIER_KEYS = new Set(['control', 'shift', 'alt', 'meta', 'altgraph', 'capslock']);
+// 专注模式：Win 键由硬拦截处理，不再作为可放行修饰键
+const MODIFIER_KEYS = new Set(['control', 'shift', 'alt', 'altgraph', 'capslock']);
 
 // 置顶巡检状态：同一时间只服务一个考试窗口
 let guardProcess = null;
@@ -38,11 +39,6 @@ function isAllowedInput(input) {
 
   // 修饰键本身放行，保证输入法与组合键切换可识别
   if (MODIFIER_KEYS.has(key)) {
-    return true;
-  }
-
-  // Alt+F4 退出考试
-  if (alt && !ctrl && !meta && key === 'f4') {
     return true;
   }
 
@@ -342,7 +338,199 @@ function createExamWindow(exam, options) {
   // 保持允许截屏与屏幕共享
   win.setContentProtection(false);
 
+  /* ---------- 副屏遮挡：专注模式下覆盖其余显示器，退出/离开全屏时清理 ---------- */
+  let overlayWindows = [];
+  let overlaySignature = '';
+  let overlayDestroying = false;
+
+  function resolveDisplays() {
+    try {
+      if (typeof opts.getDisplays === 'function') {
+        const list = opts.getDisplays();
+        if (Array.isArray(list) && list.length) {
+          return list;
+        }
+      }
+      return screen.getAllDisplays();
+    } catch (err) {
+      return [];
+    }
+  }
+
+  function resolveExamDisplayId() {
+    try {
+      const displays = resolveDisplays();
+      const matching = screen.getDisplayMatching(win.getBounds());
+      if (matching && displays.some((display) => display && display.id === matching.id)) {
+        return matching.id;
+      }
+      if (typeof opts.getDisplays === 'function') {
+        const primary = screen.getPrimaryDisplay();
+        if (primary && displays.some((display) => display && display.id === primary.id)) {
+          return primary.id;
+        }
+        return displays[0] ? displays[0].id : null;
+      }
+      return matching ? matching.id : null;
+    } catch (err) {
+      return null;
+    }
+  }
+
+  function closeOverlays() {
+    overlaySignature = '';
+    if (!overlayWindows.length) {
+      return;
+    }
+    overlayDestroying = true;
+    const list = overlayWindows;
+    overlayWindows = [];
+    for (const overlay of list) {
+      try {
+        if (overlay && !overlay.isDestroyed()) {
+          overlay.destroy();
+        }
+      } catch (err) {
+        // 忽略单个遮挡窗口销毁失败
+      }
+    }
+    overlayDestroying = false;
+  }
+
+  function syncSecondaryOverlays() {
+    if (win.isDestroyed() || !examPolicy.patrolEnabled || !win.isFullScreen()) {
+      closeOverlays();
+      return;
+    }
+    const displays = resolveDisplays();
+    const examDisplayId = resolveExamDisplayId();
+    const secondary = displays.filter((display) => display && display.id !== examDisplayId);
+    const signature = secondary
+      .map((display) => {
+        const bounds = display.bounds || {};
+        return [display.id, bounds.x, bounds.y, bounds.width, bounds.height].join(':');
+      })
+      .join('|');
+    if (signature === overlaySignature && overlayWindows.every((overlay) => !overlay.isDestroyed())) {
+      return;
+    }
+
+    closeOverlays();
+    overlaySignature = signature;
+    for (const display of secondary) {
+      const bounds = display.bounds || {};
+      if (!(bounds.width > 0) || !(bounds.height > 0)) {
+        continue;
+      }
+      let overlay = null;
+      try {
+        overlay = new BrowserWindow({
+          x: Math.round(bounds.x),
+          y: Math.round(bounds.y),
+          width: Math.round(bounds.width),
+          height: Math.round(bounds.height),
+          frame: false,
+          show: false,
+          fullscreen: false,
+          fullscreenable: false,
+          resizable: false,
+          movable: false,
+          minimizable: false,
+          maximizable: false,
+          skipTaskbar: true,
+          alwaysOnTop: true,
+          focusable: false,
+          backgroundColor: '#0b1020',
+          title: '',
+          webPreferences: {
+            devTools: false,
+            nodeIntegration: false,
+            contextIsolation: true,
+            sandbox: true,
+            webviewTag: false
+          }
+        });
+      } catch (err) {
+        continue;
+      }
+      try {
+        overlay.setMenuBarVisibility(false);
+        overlay.setAlwaysOnTop(true, 'screen-saver');
+        overlay.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+      } catch (err) {
+        // 忽略平台差异
+      }
+      // 保持空标题，避免置顶巡检脚本把副屏遮挡窗口误判为应用自身弹窗
+      overlay.on('page-title-updated', (event) => {
+        event.preventDefault();
+        try {
+          overlay.setTitle('');
+        } catch (err) {
+          // 忽略标题设置失败
+        }
+      });
+      overlay.on('close', (event) => {
+        if (!overlayDestroying && !win.isDestroyed()) {
+          event.preventDefault();
+        }
+      });
+      overlay.once('ready-to-show', () => {
+        if (overlay && !overlay.isDestroyed()) {
+          overlay.showInactive();
+        }
+      });
+      overlay.loadFile(path.join(__dirname, 'focus-overlay.html')).catch(() => {});
+      overlayWindows.push(overlay);
+    }
+  }
+
+  const handleDisplayChange = () => {
+    if (!win.isDestroyed()) {
+      syncSecondaryOverlays();
+    }
+  };
+  try {
+    screen.on('display-added', handleDisplayChange);
+    screen.on('display-removed', handleDisplayChange);
+    screen.on('display-metrics-changed', handleDisplayChange);
+  } catch (err) {
+    // 忽略显示器事件监听失败
+  }
+
   let closingWindow = false;
+  let emergencyExitBusy = false;
+
+  // 组织者应急退出：暂停巡检后交由主进程弹确认框，确认后正常关闭窗口
+  async function requestEmergencyExit() {
+    if (emergencyExitBusy || closingWindow || win.isDestroyed()) {
+      return;
+    }
+    emergencyExitBusy = true;
+    emitEvent('exam-emergency-exit-requested', {});
+    examLoadFailureActive = true;
+    stopTopmostGuard(win);
+    try {
+      let confirmed = false;
+      if (typeof opts.onEmergencyExit === 'function') {
+        confirmed = await opts.onEmergencyExit({ win, examName, examUrl });
+      }
+      if (confirmed && !win.isDestroyed()) {
+        win.close();
+      }
+    } catch (err) {
+      console.warn('[exam-window] 组织者应急退出失败:', err && err.message ? err.message : err);
+    } finally {
+      emergencyExitBusy = false;
+      if (!win.isDestroyed() && !closingWindow) {
+        examLoadFailureActive = false;
+        if (win.isFullScreen()) {
+          startTopmostGuard(win);
+          syncSecondaryOverlays();
+        }
+      }
+    }
+  }
+
   win.on('close', () => {
     closingWindow = true;
   });
@@ -384,6 +572,7 @@ function createExamWindow(exam, options) {
     win.show();
     win.setFullScreen(true);
     startTopmostGuard(win);
+    syncSecondaryOverlays();
     win.focus();
     if (win.isFocused()) {
       registerSystemShortcutGuards();
@@ -392,11 +581,13 @@ function createExamWindow(exam, options) {
 
   win.on('enter-full-screen', () => {
     startTopmostGuard(win);
+    syncSecondaryOverlays();
   });
 
   win.on('leave-full-screen', () => {
-    // 仅停止置顶巡检，键盘锁定继续生效
+    // 仅停止置顶巡检与副屏遮挡，键盘锁定继续生效
     stopTopmostGuard(win);
+    closeOverlays();
   });
 
   let rendererCrashCount = 0;
@@ -415,6 +606,14 @@ function createExamWindow(exam, options) {
       rendererCrashReloadTimer = null;
     }
     stopTopmostGuard(win);
+    closeOverlays();
+    try {
+      screen.removeListener('display-added', handleDisplayChange);
+      screen.removeListener('display-removed', handleDisplayChange);
+      screen.removeListener('display-metrics-changed', handleDisplayChange);
+    } catch (err) {
+      // 忽略监听移除失败
+    }
     examLoadFailureActive = false;
     unregisterSystemShortcutGuards();
   });
@@ -432,18 +631,52 @@ function createExamWindow(exam, options) {
     }
 
     const key = (input.key || '').toLowerCase();
+    const ctrl = Boolean(input.control);
+    const alt = Boolean(input.alt);
+    const shift = Boolean(input.shift);
+    const meta = Boolean(input.meta);
 
-    // 关闭键盘锁定后不拦截普通按键与组合键，只保留退出 / 全屏 / 刷新
+    // 组织者应急退出：Ctrl+Alt+Shift+Q，交由主进程弹出确认框
+    if (ctrl && alt && shift && !meta && key === 'q') {
+      event.preventDefault();
+      requestEmergencyExit();
+      return;
+    }
+
+    // 专注模式硬拦截：Win、Alt+Tab、Alt+F4、Ctrl+Esc、F12 与开发者工具快捷键
+    // 只拦截按键，不记录违规、不强制交卷
+    if (meta) {
+      event.preventDefault();
+      return;
+    }
+    if (alt && !ctrl && !shift && key === 'tab') {
+      event.preventDefault();
+      return;
+    }
+    if (alt && !ctrl && !shift && key === 'f4') {
+      event.preventDefault();
+      return;
+    }
+    if (ctrl && !alt && !shift && key === 'escape') {
+      event.preventDefault();
+      return;
+    }
+    if (
+      key === 'f12' ||
+      (ctrl && shift && !alt && (key === 'i' || key === 'j' || key === 'c'))
+    ) {
+      event.preventDefault();
+      return;
+    }
+
+    // 关闭键盘锁定后不拦截普通按键与组合键，只保留全屏 / 刷新
     if (!examPolicy.keyboardLockEnabled) {
-      if (input.alt && !input.control && !input.meta && key === 'f4') {
-        event.preventDefault();
-        win.close();
-      } else if (key === 'f11') {
+      if (key === 'f11') {
         event.preventDefault();
         toggleFullScreen();
       } else if (
-        (!input.control && !input.alt && !input.meta && key === 'f5') ||
-        (input.control && !input.alt && !input.meta && key === 'r')
+        (!ctrl && !alt && !meta && key === 'f5') ||
+        (ctrl && !alt && !meta && key === 'r')
       ) {
         event.preventDefault();
         webContents.reload();
@@ -456,14 +689,10 @@ function createExamWindow(exam, options) {
       return;
     }
 
-    if (input.alt && !input.control && !input.meta && key === 'f4') {
-      // Alt+F4 退出考试，收尾由主进程监听 closed 完成
-      event.preventDefault();
-      win.close();
-    } else if (key === 'f11') {
+    if (key === 'f11') {
       event.preventDefault();
       toggleFullScreen();
-    } else if ((!input.control && key === 'f5') || (input.control && key === 'r')) {
+    } else if ((!ctrl && key === 'f5') || (ctrl && key === 'r')) {
       event.preventDefault();
       webContents.reload();
     }

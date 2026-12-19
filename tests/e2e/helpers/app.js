@@ -65,7 +65,25 @@ async function launchApp(options = {}) {
   // 尽早接管原生对话框，避免冷启动错误提示先于测试桩弹出而阻塞
   await stubDialogs(app);
 
-  const page = await app.firstWindow();
+  let page = await app.firstWindow();
+  // 冷启动自动重开考试时主界面保持隐藏，firstWindow 可能先返回考试窗口，这里显式定位主界面
+  if (!page.url().includes('home.html')) {
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline) {
+      const home = app.windows().find((win) => {
+        try {
+          return win.url().includes('home.html');
+        } catch (err) {
+          return false;
+        }
+      });
+      if (home) {
+        page = home;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
   await page.waitForLoadState('domcontentloaded');
   await page.waitForFunction(() => document.querySelectorAll('.exam-card').length > 0);
 
@@ -177,6 +195,7 @@ async function windowStates(app) {
           visible: win.isVisible(),
           fullscreen: win.isFullScreen(),
           alwaysOnTop: win.isAlwaysOnTop(),
+          bounds: win.getBounds(),
           devToolsOpened: alive ? contents.isDevToolsOpened() : false
         };
       })
@@ -228,6 +247,24 @@ async function emitExamInput(app, input) {
     );
     return { prevented };
   }, input);
+}
+
+// 组织者应急退出：发送 Ctrl+Alt+Shift+Q 并在确认框中选择「确认退出」
+async function emergencyExitExam(app, options = {}) {
+  const confirm = options.confirm !== false;
+  if (confirm) {
+    await pushMessageResponses(app, [0]);
+  } else {
+    await pushMessageResponses(app, [1]);
+  }
+  return emitExamInput(app, {
+    key: 'q',
+    code: 'KeyQ',
+    control: true,
+    alt: true,
+    shift: true,
+    forceFocus: options.forceFocus !== false
+  });
 }
 
 // 点击进入考试并等待考试窗口出现
@@ -296,6 +333,7 @@ module.exports = {
   windowStates,
   closeHomeWindow,
   emitExamInput,
+  emergencyExitExam,
   startExam,
   startLocalServer,
   getClosedPortUrl,

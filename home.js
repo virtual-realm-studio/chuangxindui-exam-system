@@ -114,7 +114,11 @@
     lastFocused: null,
     settingsIntroPlayed: false,
     pendingGridViewAnim: false,
-    examOrder: []
+    examOrder: [],
+    preflightExamId: '',
+    preflightRunning: false,
+    preflightResult: null,
+    preflightSeq: 0
   };
 
   var dom = {};
@@ -213,6 +217,16 @@
       'filterGroup',
       'filterTag',
       'btnImportBatch',
+      'btnPreflight',
+      'preflightModal',
+      'preflightExam',
+      'btnRunPreflight',
+      'preflightStatus',
+      'preflightList',
+      'preflightEmpty',
+      'btnPreflightClose',
+      'btnPreflightCloseFoot',
+      'btnPreflightEnter',
       'examSearch',
       'btnClearExamSearch',
       'settingsSearch',
@@ -2654,6 +2668,12 @@
     'app-start': '启动应用',
     'exam-start': '进入考试',
     'exam-exit': '退出考试',
+    'exam-emergency-exit-requested': '请求组织者应急退出',
+    'exam-emergency-exit': '组织者应急退出',
+    'session-reopen': '重开考试会话',
+    'session-expired': '重开会话已过期',
+    'preflight-check': '考前自检',
+    'preflight-blocked': '自检阻断进入考试',
     'exam-crash': '考试页面异常',
     'exam-crash-recovered': '自动恢复考试页面',
     'exam-load-failed': '页面加载失败',
@@ -3585,6 +3605,36 @@
       dom.btnImportBatch.addEventListener('click', handleImportBatch);
     }
 
+    if (dom.btnPreflight) {
+      dom.btnPreflight.addEventListener('click', openPreflightModal);
+    }
+    if (dom.preflightModal) {
+      dom.preflightModal.addEventListener('click', function (event) {
+        var closer = closestElement(event.target, '[data-close]');
+        if (closer && closer.dataset.close === 'preflight') {
+          closePreflightModal();
+        }
+      });
+    }
+    if (dom.btnPreflightClose) {
+      dom.btnPreflightClose.addEventListener('click', closePreflightModal);
+    }
+    if (dom.btnPreflightCloseFoot) {
+      dom.btnPreflightCloseFoot.addEventListener('click', closePreflightModal);
+    }
+    if (dom.btnRunPreflight) {
+      dom.btnRunPreflight.addEventListener('click', runPreflight);
+    }
+    if (dom.btnPreflightEnter) {
+      dom.btnPreflightEnter.addEventListener('click', enterFromPreflight);
+    }
+    if (dom.preflightExam) {
+      dom.preflightExam.addEventListener('change', function () {
+        state.preflightExamId = dom.preflightExam.value || '';
+        resetPreflightView();
+      });
+    }
+
     if (dom.filterGroup) {
       dom.filterGroup.addEventListener('change', handleFilterChange);
     }
@@ -4057,6 +4107,8 @@
       event.preventDefault();
       if (layer === dom.securityModal) {
         closeSecurityModal(false);
+      } else if (layer === dom.preflightModal) {
+        closePreflightModal();
       } else if (layer === dom.auditModal) {
         closeAuditModal();
       } else if (layer === dom.runtimeLogModal) {
@@ -4101,6 +4153,9 @@
   }
 
   function activeModal() {
+    if (dom.preflightModal && !dom.preflightModal.hidden) {
+      return dom.preflightModal;
+    }
     if (dom.securityModal && !dom.securityModal.hidden) {
       return dom.securityModal;
     }
@@ -4228,6 +4283,250 @@
     panel.addEventListener('animationend', entry.handler);
     entry.timer = window.setTimeout(finish, 220);
     modalCloseStates.set(layer, entry);
+  }
+
+  /* =========================================================
+     考前自检
+     ========================================================= */
+
+  function syncPreflightExamOptions() {
+    if (!dom.preflightExam) {
+      return;
+    }
+    var current = state.preflightExamId;
+    var exists = false;
+    state.exams.forEach(function (exam) {
+      if (exam.id === current) {
+        exists = true;
+      }
+    });
+    if (!exists) {
+      current = state.exams.length ? state.exams[0].id : '';
+    }
+
+    dom.preflightExam.replaceChildren();
+    if (!state.exams.length) {
+      var emptyOption = document.createElement('option');
+      emptyOption.value = '';
+      emptyOption.textContent = '暂无考试';
+      dom.preflightExam.appendChild(emptyOption);
+    } else {
+      state.exams.forEach(function (exam) {
+        var option = document.createElement('option');
+        option.value = exam.id;
+        option.textContent = exam.name;
+        dom.preflightExam.appendChild(option);
+      });
+    }
+    dom.preflightExam.value = current;
+    state.preflightExamId = current;
+  }
+
+  function resetPreflightView() {
+    state.preflightResult = null;
+    if (dom.preflightList) {
+      dom.preflightList.replaceChildren();
+    }
+    if (dom.preflightEmpty) {
+      dom.preflightEmpty.hidden = false;
+      dom.preflightEmpty.textContent = '选择考试后点击「开始检测」。';
+    }
+    if (dom.preflightStatus) {
+      dom.preflightStatus.hidden = true;
+      dom.preflightStatus.textContent = '';
+      dom.preflightStatus.removeAttribute('data-kind');
+    }
+    if (dom.btnPreflightEnter) {
+      dom.btnPreflightEnter.disabled = true;
+      dom.btnPreflightEnter.title = '请先完成考前自检';
+    }
+    if (dom.btnRunPreflight) {
+      dom.btnRunPreflight.disabled = false;
+      dom.btnRunPreflight.textContent = '开始检测';
+    }
+  }
+
+  function openPreflightModal() {
+    if (!dom.preflightModal) {
+      return;
+    }
+    syncPreflightExamOptions();
+    resetPreflightView();
+    showModal(dom.preflightModal, dom.btnPreflightClose);
+  }
+
+  function closePreflightModal() {
+    hideModal(dom.preflightModal);
+  }
+
+  function preflightStatusLabel(status) {
+    if (status === 'block') {
+      return '阻断';
+    }
+    if (status === 'warn') {
+      return '警告';
+    }
+    return '正常';
+  }
+
+  function renderPreflightResult(result) {
+    var items = result && Array.isArray(result.items) ? result.items : [];
+    var blocked = Boolean(result && result.blocked);
+    var warnings = Number(result && result.warnings) || 0;
+
+    if (dom.preflightList) {
+      dom.preflightList.replaceChildren();
+      var frag = document.createDocumentFragment();
+      items.forEach(function (item) {
+        var row = document.createElement('div');
+        row.className = 'preflight-item';
+        row.dataset.id = item.id || '';
+        row.dataset.status = item.status || 'warn';
+
+        var head = document.createElement('div');
+        head.className = 'preflight-item-head';
+
+        var label = document.createElement('span');
+        label.className = 'preflight-item-label';
+        label.textContent = item.label || '检查项';
+        head.appendChild(label);
+
+        var badge = document.createElement('span');
+        badge.className = 'preflight-badge';
+        badge.dataset.status = item.status || 'warn';
+        badge.textContent = preflightStatusLabel(item.status);
+        head.appendChild(badge);
+
+        row.appendChild(head);
+
+        var message = document.createElement('p');
+        message.className = 'preflight-item-message';
+        message.textContent = item.message || '';
+        row.appendChild(message);
+
+        frag.appendChild(row);
+      });
+      dom.preflightList.appendChild(frag);
+    }
+
+    if (dom.preflightEmpty) {
+      dom.preflightEmpty.hidden = items.length > 0;
+    }
+
+    if (dom.preflightStatus) {
+      dom.preflightStatus.hidden = false;
+      if (blocked) {
+        dom.preflightStatus.dataset.kind = 'error';
+        dom.preflightStatus.textContent = '存在阻断项：检测到远程控制或远程桌面，无法进入考试。请关闭后重新检测。';
+      } else if (warnings > 0) {
+        dom.preflightStatus.dataset.kind = 'warn';
+        dom.preflightStatus.textContent = '自检完成：' + warnings + ' 项警告，可以进入考试。';
+      } else {
+        dom.preflightStatus.dataset.kind = 'success';
+        dom.preflightStatus.textContent = '自检通过，可以进入考试。';
+      }
+    }
+
+    if (dom.btnPreflightEnter) {
+      dom.btnPreflightEnter.disabled = blocked;
+      dom.btnPreflightEnter.title = blocked ? '存在阻断项，无法进入考试' : '';
+    }
+  }
+
+  function runPreflight() {
+    if (state.preflightRunning) {
+      return;
+    }
+    var id = dom.preflightExam && dom.preflightExam.value ? dom.preflightExam.value : state.preflightExamId;
+    if (!id) {
+      toast('请先选择考试', 'error');
+      return;
+    }
+    if (!api || typeof api.runPreflight !== 'function') {
+      toast('操作失败，请重试', 'error');
+      return;
+    }
+
+    state.preflightRunning = true;
+    state.preflightExamId = id;
+    var seq = (state.preflightSeq += 1);
+
+    if (dom.btnRunPreflight) {
+      dom.btnRunPreflight.disabled = true;
+      dom.btnRunPreflight.textContent = '检测中…';
+    }
+    if (dom.preflightList) {
+      dom.preflightList.replaceChildren();
+    }
+    if (dom.preflightEmpty) {
+      dom.preflightEmpty.hidden = true;
+    }
+    if (dom.preflightStatus) {
+      dom.preflightStatus.hidden = false;
+      dom.preflightStatus.dataset.kind = 'info';
+      dom.preflightStatus.textContent = '正在检测运行环境与考试站点…';
+    }
+    if (dom.btnPreflightEnter) {
+      dom.btnPreflightEnter.disabled = true;
+    }
+
+    Promise.resolve()
+      .then(function () {
+        return api.runPreflight(id);
+      })
+      .then(function (res) {
+        if (seq !== state.preflightSeq) {
+          return;
+        }
+        if (!res || (res.ok === false && !Array.isArray(res.items))) {
+          throw new Error(pickError(res));
+        }
+        state.preflightResult = res;
+        renderPreflightResult(res);
+      })
+      .catch(function (err) {
+        if (seq !== state.preflightSeq) {
+          return;
+        }
+        state.preflightResult = null;
+        if (dom.preflightList) {
+          dom.preflightList.replaceChildren();
+        }
+        if (dom.preflightEmpty) {
+          dom.preflightEmpty.hidden = false;
+          dom.preflightEmpty.textContent = '自检失败，请重试。';
+        }
+        if (dom.preflightStatus) {
+          dom.preflightStatus.hidden = false;
+          dom.preflightStatus.dataset.kind = 'error';
+          dom.preflightStatus.textContent = err && err.message ? err.message : '自检失败，请重试';
+        }
+        if (dom.btnPreflightEnter) {
+          dom.btnPreflightEnter.disabled = true;
+        }
+      })
+      .then(function () {
+        if (seq !== state.preflightSeq) {
+          return;
+        }
+        state.preflightRunning = false;
+        if (dom.btnRunPreflight) {
+          dom.btnRunPreflight.disabled = false;
+          dom.btnRunPreflight.textContent = '重新检测';
+        }
+      });
+  }
+
+  function enterFromPreflight() {
+    var result = state.preflightResult;
+    if (!result || result.blocked) {
+      return;
+    }
+    var id = state.preflightExamId;
+    closePreflightModal();
+    var card = findExamCard(id);
+    var btn = card ? card.querySelector('[data-action="enter"]') : null;
+    handleStartExam(id, btn);
   }
 
   /* =========================================================

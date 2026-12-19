@@ -110,6 +110,151 @@ public class TopmostGuardNative
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
 
+    // 低层键盘钩子：专注模式下拦截 Alt+Tab、Win、Alt+F4、Ctrl+Esc / Alt+Esc
+    public const int WH_KEYBOARD_LL = 13;
+    public const int WM_KEYDOWN = 0x100;
+    public const int WM_KEYUP = 0x101;
+    public const int WM_SYSKEYDOWN = 0x104;
+    public const int WM_SYSKEYUP = 0x105;
+    public const uint LLKHF_ALTDOWN = 0x20;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct KBDLLHOOKSTRUCT
+    {
+        public uint vkCode;
+        public uint scanCode;
+        public uint flags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MSG
+    {
+        public IntPtr hwnd;
+        public uint message;
+        public IntPtr wParam;
+        public IntPtr lParam;
+        public uint time;
+        public int ptX;
+        public int ptY;
+    }
+
+    public delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern IntPtr SetWindowsHookEx(int idHook, LowLevelKeyboardProc lpfn, IntPtr hMod, uint dwThreadId);
+
+    [DllImport("user32.dll")]
+    public static extern bool UnhookWindowsHookEx(IntPtr hhk);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    public static extern int GetMessage(out MSG lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax);
+
+    [DllImport("user32.dll")]
+    public static extern bool TranslateMessage(ref MSG lpMsg);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr DispatchMessage(ref MSG lpMsg);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr GetModuleHandle(string lpModuleName);
+
+    public static IntPtr GuardHwnd = IntPtr.Zero;
+    public static IntPtr HookHandle = IntPtr.Zero;
+    public static LowLevelKeyboardProc HookDelegate = null;
+
+    private static bool IsKeyPressed(int vk)
+    {
+        return (GetAsyncKeyState(vk) & 0x8000) != 0;
+    }
+
+    private static IntPtr KeyboardHookProc(int nCode, IntPtr wParam, IntPtr lParam)
+    {
+        if (nCode >= 0)
+        {
+            int msg = wParam.ToInt32();
+            bool isKeyDown = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+            bool isKeyUp = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+            if (isKeyDown || isKeyUp)
+            {
+                try
+                {
+                    // 仅在考试窗口本身位于前台时拦截，应用自身弹窗与其他程序不受影响
+                    if (GetForegroundWindow() == GuardHwnd)
+                    {
+                        KBDLLHOOKSTRUCT info = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
+                        int vk = (int)info.vkCode;
+                        bool altDown = (info.flags & LLKHF_ALTDOWN) != 0 || IsKeyPressed(0x12);
+                        bool ctrlDown = IsKeyPressed(0x11);
+                        bool shiftDown = IsKeyPressed(0x10);
+
+                        // 放行组织者应急退出组合键 Ctrl+Alt+Shift+Q
+                        bool emergencyCombo = vk == 0x51 && ctrlDown && altDown && shiftDown;
+                        if (!emergencyCombo)
+                        {
+                            if (vk == 0x5B || vk == 0x5C)
+                            {
+                                return (IntPtr)1;
+                            }
+                            if (vk == 0x09 && altDown)
+                            {
+                                return (IntPtr)1;
+                            }
+                            if (vk == 0x73 && altDown)
+                            {
+                                return (IntPtr)1;
+                            }
+                            if (vk == 0x1B && (ctrlDown || altDown))
+                            {
+                                return (IntPtr)1;
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                }
+            }
+        }
+        return CallNextHookEx(HookHandle, nCode, wParam, lParam);
+    }
+
+    public static bool InstallKeyboardGuard(IntPtr appHwnd)
+    {
+        GuardHwnd = appHwnd;
+        if (HookHandle != IntPtr.Zero)
+        {
+            return true;
+        }
+        HookDelegate = new LowLevelKeyboardProc(KeyboardHookProc);
+        System.Threading.ManualResetEventSlim ready = new System.Threading.ManualResetEventSlim(false);
+        // 低层键盘钩子必须与消息循环运行在同一线程，否则回调无法送达
+        System.Threading.Thread hookThread = new System.Threading.Thread(() =>
+        {
+            IntPtr hMod = GetModuleHandle(null);
+            HookHandle = SetWindowsHookEx(WH_KEYBOARD_LL, HookDelegate, hMod, 0);
+            ready.Set();
+            if (HookHandle == IntPtr.Zero)
+            {
+                return;
+            }
+            MSG message;
+            while (GetMessage(out message, IntPtr.Zero, 0, 0) > 0)
+            {
+                TranslateMessage(ref message);
+                DispatchMessage(ref message);
+            }
+        });
+        hookThread.IsBackground = true;
+        hookThread.Start();
+        ready.Wait(1500);
+        return HookHandle != IntPtr.Zero;
+    }
+
     public static bool IsKeyDown(int vk)
     {
         return (GetAsyncKeyState(vk) & 0x8000) != 0;
@@ -172,6 +317,12 @@ try {
 
 if (-not [TopmostGuardNative]::IsWindow($app)) {
   exit 0
+}
+
+# 安装低层键盘钩子（失败时仅缺少系统级按键拦截，置顶巡检继续运行）
+try {
+  [void][TopmostGuardNative]::InstallKeyboardGuard($app)
+} catch {
 }
 
 # 排除表：输入法候选窗、任务栏、桌面、系统外壳等

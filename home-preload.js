@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('homeAPI', {
   updateExam: (id, payload) => ipcRenderer.invoke('home:update-exam', id, payload),
   deleteExam: (id) => ipcRenderer.invoke('home:delete-exam', id),
   startExam: (id) => ipcRenderer.invoke('home:start-exam', id),
+  runPreflight: (id) => ipcRenderer.invoke('home:run-preflight', id),
   setTheme: (theme) => ipcRenderer.invoke('home:set-theme', theme),
   setCloseBehavior: (value) => ipcRenderer.invoke('home:set-close-behavior', value),
   setUiScale: (scale) => ipcRenderer.invoke('home:set-ui-scale', scale),

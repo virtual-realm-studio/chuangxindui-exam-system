@@ -11,6 +11,7 @@ const {
   closeApp,
   windowStates,
   emitExamInput,
+  emergencyExitExam,
   startExam,
   startLocalServer,
   pushMessageResponses,
@@ -102,7 +103,11 @@ test('考试窗口仅放行白名单快捷键', async () => {
     { key: 's', code: 'KeyS', control: true },
     { key: 'I', code: 'KeyI', control: true, shift: true },
     { key: ' ', code: 'Space', alt: true },
-    { key: 'Insert', code: 'Insert', shift: true }
+    { key: 'Insert', code: 'Insert', shift: true },
+    { key: 'F4', code: 'F4', alt: true },
+    { key: 'Escape', code: 'Escape', control: true },
+    { key: 'Tab', code: 'Tab', alt: true },
+    { key: 'Meta', code: 'MetaLeft', meta: true }
   ];
 
   for (const input of blocked) {
@@ -164,9 +169,9 @@ test('F11 切换全屏状态', async () => {
     .toBe(true);
 });
 
-test('Alt+F4 退出考试后主界面保持隐藏且应用不退出', async () => {
+test('Alt+F4 被专注模式拦截，组织者应急退出需确认且退出后主界面保持隐藏', async () => {
   await openWithExam(server.url);
-  await startExam(page, app, '本地考试');
+  const examPage = await startExam(page, app, '本地考试');
 
   // 等待全屏切换完成，避免在窗口过渡期间关闭导致渲染进程异常
   await expect
@@ -177,8 +182,23 @@ test('Alt+F4 退出考试后主界面保持隐藏且应用不退出', async () =
     .toBe(true);
   await page.waitForTimeout(500);
 
-  await emitExamInput(app, { key: 'F4', code: 'F4', alt: true, forceFocus: true });
+  // Alt+F4 只拦截，不退出、不判违规、不强制交卷
+  const altF4 = await emitExamInput(app, { key: 'F4', code: 'F4', alt: true, forceFocus: true });
+  expect(altF4).toEqual({ prevented: true });
+  expect((await windowStates(app)).filter((state) => state.url.startsWith('http://'))).toHaveLength(1);
+  await expect(examPage.locator('#app')).toHaveText('考试页面已加载');
 
+  // 取消应急退出：考试继续
+  const cancelled = await emergencyExitExam(app, { confirm: false });
+  expect(cancelled).toEqual({ prevented: true });
+  await expect
+    .poll(async () => (await getDialogs(app)).some((dialog) => dialog.title === '组织者应急退出'))
+    .toBe(true);
+  await page.waitForTimeout(300);
+  expect((await windowStates(app)).filter((state) => state.url.startsWith('http://'))).toHaveLength(1);
+
+  // 确认应急退出：关闭考试窗口，主界面保持隐藏，应用不退出
+  await emergencyExitExam(app, { confirm: true });
   await expect
     .poll(async () => (await windowStates(app)).filter((state) => state.url.startsWith('http://')).length)
     .toBe(0);

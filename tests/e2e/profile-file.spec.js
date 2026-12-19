@@ -545,7 +545,15 @@ test('考试进行中双击方案：阻止导入并记录提示', async () => {
 
   // 考试结束后也不补导
   await examPage.waitForLoadState('load');
-  await emitExamInput(app, { key: 'F4', code: 'F4', alt: true, forceFocus: true });
+  await pushMessageResponses(app, [0]);
+  await emitExamInput(app, {
+    key: 'q',
+    code: 'KeyQ',
+    control: true,
+    alt: true,
+    shift: true,
+    forceFocus: true
+  });
   await expect
     .poll(async () =>
       (await windowStates(app)).filter((state) => state.url.startsWith('http://')).length

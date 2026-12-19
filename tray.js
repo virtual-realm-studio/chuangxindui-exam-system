@@ -10,6 +10,7 @@ const MENU_OPEN_APP = '打开应用';
 const MENU_SETTINGS = '设置';
 const MENU_QUIT = '退出并关闭';
 const MENU_FOCUS_EXAM = '返回考试';
+const MENU_EMERGENCY_EXIT = '组织者应急退出';
 
 // 创建托盘并返回控制句柄；图标创建失败直接抛给调用方处理
 function createTray(handlers) {
@@ -46,7 +47,7 @@ function createTray(handlers) {
     }
   }
 
-  // 考试中只保留「返回考试」，不提供任何退出入口
+  // 考试中提供「返回考试」与需二次确认的「组织者应急退出」，不提供普通退出入口
   function buildMenu() {
     if (!tray || destroyed) {
       return;
@@ -54,7 +55,9 @@ function createTray(handlers) {
 
     const template = examMode
       ? [
-          { label: MENU_FOCUS_EXAM, click: () => invoke('focusExam') }
+          { label: MENU_FOCUS_EXAM, click: () => invoke('focusExam') },
+          { type: 'separator' },
+          { label: MENU_EMERGENCY_EXIT, click: () => invoke('emergencyExit') }
         ]
       : [
           { label: MENU_OPEN_APP, click: () => invoke('openApp') },

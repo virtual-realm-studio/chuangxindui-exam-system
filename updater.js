@@ -14,6 +14,15 @@ const CONFIG_TIMEOUT_MS = 10000;
 
 let scheduled = false;
 let loggingRegistered = false;
+// 最近一次更新检查结果，供考前自检读取（只读展示，不触发检查）
+let lastCheckResult = null;
+
+function getUpdateStatus() {
+  return {
+    currentVersion: app.getVersion(),
+    lastCheck: lastCheckResult ? { ...lastCheckResult } : null
+  };
+}
 
 // 解析更新服务器地址：环境变量优先，去掉末尾斜杠
 function resolveServerUrl() {
@@ -716,6 +725,27 @@ async function downloadAndPromptInstall(params) {
 // 完整检测流程：阻塞判定 → 安装版判定 → 拉配置 → 比版本 → 询问 → 交给下载流程
 // 返回结果对象，自动检查时调用方丢弃返回值即等于静默处理
 async function runCheck(rawOptions) {
+  try {
+    const result = await runCheckInner(rawOptions);
+    lastCheckResult = {
+      status: result && result.status ? result.status : 'unknown',
+      remoteVersion: result && result.remoteVersion ? result.remoteVersion : '',
+      message: result && result.message ? result.message : '',
+      at: Date.now()
+    };
+    return result;
+  } catch (err) {
+    lastCheckResult = {
+      status: 'error',
+      remoteVersion: '',
+      message: errorMessage(err),
+      at: Date.now()
+    };
+    throw err;
+  }
+}
+
+async function runCheckInner(rawOptions) {
   const actions = normalizeOptions(rawOptions);
   // manual：设置页手动检测；auto：启动后自动检测
   const trigger = rawOptions && typeof rawOptions.autoCheckMode === 'string' && rawOptions.autoCheckMode
@@ -935,4 +965,4 @@ async function checkForUpdatesNow(options) {
   }
 }
 
-module.exports = { scheduleUpdateCheck, checkForUpdatesNow };
+module.exports = { scheduleUpdateCheck, checkForUpdatesNow, getUpdateStatus };

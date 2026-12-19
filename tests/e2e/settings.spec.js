@@ -545,7 +545,15 @@ test('启动最大化、跳过确认与退出考试后显示主界面', async ()
     // 已开启跳过确认，不弹确认框
     expect((await getDialogs(app)).length).toBe(dialogsBefore);
 
-    await emitExamInput(app, { key: 'F4', code: 'F4', alt: true, forceFocus: true });
+    await pushMessageResponses(app, [0]);
+    await emitExamInput(app, {
+      key: 'q',
+      code: 'KeyQ',
+      control: true,
+      alt: true,
+      shift: true,
+      forceFocus: true
+    });
     await expect
       .poll(async () => (await windowStates(app)).filter((state) => state.url.startsWith('http://')).length)
       .toBe(0);

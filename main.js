@@ -16,9 +16,11 @@ const fs = require('fs');
 const os = require('os');
 const { spawnSync } = require('child_process');
 const store = require('./store');
+const shellSession = require('./session');
+const preflight = require('./preflight');
 const { createExamWindow } = require('./exam-window');
 const { createTray } = require('./tray');
-const { scheduleUpdateCheck, checkForUpdatesNow } = require('./updater');
+const { scheduleUpdateCheck, checkForUpdatesNow, getUpdateStatus } = require('./updater');
 const updateWindow = require('./update-window');
 const { checkUrlReachable } = require('./net-diagnostics');
 const { systemSound } = require('./system-sound');
@@ -315,6 +317,10 @@ let currentExam = null;
 let appTray = null;
 let isQuitting = false;
 let updateFlowActive = false;
+let sessionHeartbeatTimer = null;
+let emergencyExitDialogOpen = false;
+// 仅 E2E 使用的显示器覆盖，用于验证副屏遮挡逻辑
+let e2eDisplaysOverride = null;
 
 function isUsable(win) {
   return Boolean(win) && !win.isDestroyed();
@@ -671,6 +677,8 @@ function openSettings() {
 
 function quitApp() {
   isQuitting = true;
+  // 正常退出应用：清理壳会话，避免下次启动误判为异常退出
+  clearExamSession();
 
   if (appTray) {
     appTray.destroy();
@@ -696,6 +704,7 @@ function createAppTray() {
       openSettings,
       quitApp,
       focusExam,
+      emergencyExit: emergencyExitFromTray,
       getClickAction: () => store.getTrayAction(),
       getNotifySilent: () => store.getNotifications().silent
     });
@@ -750,8 +759,162 @@ function showErrorDialogAfterHomeVisible(message, detail) {
   setTimeout(deliver, 2000);
 }
 
+/* ---------- 壳会话：保存 URL/名称/时间/退出码哈希，正常退出清理 ---------- */
+
+function stopSessionHeartbeat() {
+  if (sessionHeartbeatTimer) {
+    clearInterval(sessionHeartbeatTimer);
+    sessionHeartbeatTimer = null;
+  }
+}
+
+function startSessionHeartbeat() {
+  stopSessionHeartbeat();
+  sessionHeartbeatTimer = setInterval(() => {
+    if (!currentExam || !getExamWindow()) {
+      stopSessionHeartbeat();
+      return;
+    }
+    try {
+      shellSession.touchSession();
+    } catch (err) {
+      // 心跳写入失败不影响考试
+    }
+  }, 30 * 1000);
+  if (typeof sessionHeartbeatTimer.unref === 'function') {
+    sessionHeartbeatTimer.unref();
+  }
+}
+
+function beginExamSession(exam, existing) {
+  let record = null;
+  try {
+    record = shellSession.writeActiveSession({
+      examId: exam && exam.id ? exam.id : '',
+      url: exam && exam.url ? exam.url : '',
+      name: exam && exam.name ? exam.name : '',
+      startedAt: existing && existing.startedAt ? existing.startedAt : undefined
+    });
+  } catch (err) {
+    console.warn('[main] 写入壳会话失败：', err && err.message ? err.message : err);
+  }
+  if (record) {
+    startSessionHeartbeat();
+  }
+  return record;
+}
+
+function clearExamSession() {
+  stopSessionHeartbeat();
+  try {
+    shellSession.clearSession();
+  } catch (err) {
+    // 忽略清理失败
+  }
+}
+
+/* ---------- 考前自检与专注模式硬阻断 ---------- */
+
+function getPreflightOverrides() {
+  const overrides = {};
+  if (!E2E_MODE) {
+    return overrides;
+  }
+  const hook = global.__examE2E;
+  if (hook && Array.isArray(hook.preflightProcesses)) {
+    overrides.processNames = hook.preflightProcesses.slice();
+  }
+  if (hook && typeof hook.preflightRemoteSession === 'boolean') {
+    overrides.remoteSession = hook.preflightRemoteSession;
+  } else {
+    // E2E 运行环境可能处于远程会话，默认跳过系统会话判定，仅按进程名单检查
+    overrides.skipRemoteSession = true;
+  }
+  return overrides;
+}
+
+function checkExamEntryBlock(exam) {
+  try {
+    return preflight.checkEntryBlock(exam, getPreflightOverrides());
+  } catch (err) {
+    return { blocked: false, reasons: [] };
+  }
+}
+
+async function runPreflightForExam(exam) {
+  const updateStatus = getUpdateStatus();
+  const options = {
+    ...getPreflightOverrides(),
+    updateInfo: {
+      currentVersion: app.getVersion(),
+      checkMode: store.getUpdateCheckMode(),
+      autoDownload: store.getAutoDownloadUpdate(),
+      lastCheck: updateStatus.lastCheck
+    }
+  };
+  return preflight.runPreflight(exam, options);
+}
+
+/* ---------- 组织者应急退出 ---------- */
+
+async function requestEmergencyExit() {
+  const exam = getExamWindow();
+  if (!exam || emergencyExitDialogOpen) {
+    return false;
+  }
+  emergencyExitDialogOpen = true;
+  const info = currentExam || {};
+  try {
+    const choice = await dialog.showMessageBox(exam, {
+      type: 'warning',
+      title: '组织者应急退出',
+      message: '确认由组织者应急退出考试？',
+      detail: [
+        `考试：${info.name || APP_NAME}`,
+        '此入口仅供现场组织者处理设备故障、突发情况等应急场景。',
+        '退出仅关闭考试窗口并结束本次专注模式，不读取页面状态，也不会自动交卷。',
+        '退出后将清理异常退出重开记录。'
+      ].join('\n'),
+      buttons: ['确认退出', '取消'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true
+    });
+    if (choice && choice.response === 0) {
+      store.recordAudit('exam-emergency-exit', {
+        examId: info.id || '',
+        examName: info.name || ''
+      });
+      return true;
+    }
+    return false;
+  } catch (err) {
+    console.warn('[main] 组织者应急退出确认失败：', err && err.message ? err.message : err);
+    return false;
+  } finally {
+    emergencyExitDialogOpen = false;
+  }
+}
+
+function emergencyExitFromTray() {
+  requestEmergencyExit()
+    .then((confirmed) => {
+      if (!confirmed) {
+        return;
+      }
+      const exam = getExamWindow();
+      if (exam) {
+        exam.close();
+      }
+    })
+    .catch((err) => {
+      console.warn('[main] 托盘应急退出失败：', err && err.message ? err.message : err);
+    });
+}
+
 function onExamClosed() {
   examWindow = null;
+  clearExamSession();
 
   if (currentExam) {
     store.recordAudit('exam-exit', { examId: currentExam.id, examName: currentExam.name });
@@ -793,9 +956,45 @@ function onExamClosed() {
   }
 }
 
+// 异常退出后 24 小时内重开原考试 URL 并恢复专注模式；不显示客户端恢复页、不读取页面状态
+async function resumeExamFromSession(record) {
+  if (!record || !record.url) {
+    return { ok: false };
+  }
+  const exam = {
+    id: record.examId || 'session-resume',
+    name: record.name || '考试',
+    url: record.url,
+    icon: '',
+    builtin: false
+  };
+  const ageMs = Math.max(0, Date.now() - record.updatedAt);
+  store.recordAudit('session-reopen', {
+    examId: exam.id,
+    examName: exam.name,
+    examUrl: exam.url,
+    ageMs
+  });
+  const result = await startExam(exam.id, {
+    skipConfirm: true,
+    from: 'resume',
+    resumeExam: exam,
+    resumeSession: record
+  });
+  if (!result || !result.ok) {
+    // 启动失败或被硬阻断时保留会话，条件满足后可在有效期内再次尝试
+    showHomeWindow();
+    if (result && result.error) {
+      showErrorDialog('无法重开考试', result.error);
+    }
+  }
+  return result;
+}
+
 async function startExam(id, options) {
   const opts = options && typeof options === 'object' ? options : {};
-  const exam = store.listExams().find((item) => item.id === id);
+  const resumeExam = opts.resumeExam && typeof opts.resumeExam === 'object' ? opts.resumeExam : null;
+  const exam = resumeExam || store.listExams().find((item) => item.id === id);
   if (!exam) {
     return { ok: false, error: '考试不存在' };
   }
@@ -809,6 +1008,18 @@ async function startExam(id, options) {
     return { ok: false, error: '更新进行中，请稍后再试' };
   }
 
+  // 远程控制 / 远程桌面硬阻断：仅读取进程与会话信息，不自动修复
+  const entryBlock = checkExamEntryBlock(exam);
+  if (entryBlock.blocked) {
+    const message = entryBlock.reasons[0] || '检测到远程控制或远程桌面，无法进入考试';
+    store.recordAudit('preflight-blocked', {
+      examId: exam.id || '',
+      examName: exam.name || '',
+      reasons: entryBlock.reasons
+    });
+    return { ok: false, error: message };
+  }
+
   const skipConfirm = opts.skipConfirm === true || store.getSkipExamConfirm();
   const notes = typeof exam.notes === 'string' ? exam.notes.trim() : '';
   const policy = store.resolveExamPolicy(exam);
@@ -820,10 +1031,11 @@ async function startExam(id, options) {
       ? '退出考试不会关闭应用，将返回主界面。'
       : '退出考试不会关闭应用，而是隐藏到系统托盘，可通过托盘图标重新打开。';
     const detailLines = [
-      '考试期间将全屏：',
-      policy.patrolEnabled ? '· 已启用全屏置顶巡检' : '· 已关闭全屏置顶巡检（请确保已开启共享屏幕等监考措施）',
+      '考试期间将进入专注模式：',
+      policy.patrolEnabled ? '· 已启用全屏置顶巡检与副屏遮挡' : '· 已关闭全屏置顶巡检（请确保已开启共享屏幕等监考措施）',
       policy.keyboardLockEnabled ? '· 已启用键盘锁定' : '· 已关闭键盘锁定',
-      '· 按 Alt+F4 退出考试',
+      '· 拦截 Alt+Tab、Win、Alt+F4、Ctrl+Esc、F12 与任务栏',
+      '· 组织者应急退出：Ctrl+Alt+Shift+Q 或托盘菜单「组织者应急退出」',
       '· 按 F11 切换全屏 / 退出全屏'
     ];
     if (notes) {
@@ -890,6 +1102,9 @@ async function startExam(id, options) {
     return { ok: true };
   }
 
+  // 写入壳会话：只包含考试 URL/名称/时间与退出码哈希，不读取页面状态
+  beginExamSession(exam, opts.resumeSession);
+
   try {
     const home = getHomeWindow();
     if (home) {
@@ -900,6 +1115,8 @@ async function startExam(id, options) {
       patrolEnabled: policy.patrolEnabled,
       keyboardLockEnabled: policy.keyboardLockEnabled,
       isQuitting: () => isQuitting,
+      onEmergencyExit: () => requestEmergencyExit(),
+      getDisplays: E2E_MODE ? () => e2eDisplaysOverride || screen.getAllDisplays() : undefined,
       onEvent: (event, detail) => {
         store.recordAudit(event, {
           examId: exam.id,
@@ -921,16 +1138,17 @@ async function startExam(id, options) {
       examName: exam.name,
       patrolEnabled: policy.patrolEnabled,
       keyboardLockEnabled: policy.keyboardLockEnabled,
-      source: opts.from === 'cli' ? 'cli' : skipConfirm ? 'skip-confirm' : 'dialog'
+      source: opts.from === 'cli' ? 'cli' : opts.from === 'resume' ? 'resume' : skipConfirm ? 'skip-confirm' : 'dialog'
     });
 
     // 记录最近使用时间，供「最近使用」排序；内置考试固定置顶无需记录
-    if (!exam.builtin) {
+    if (!exam.builtin && store.getExam(exam.id)) {
       store.markExamUsed(exam.id);
     }
 
     return { ok: true };
   } catch (err) {
+    clearExamSession();
     console.warn('[main] 创建考试窗口失败：', err && err.message ? err.message : err);
     showHomeWindow();
     showErrorDialog('无法进入考试', err && err.message ? err.message : String(err));
@@ -1905,7 +2123,18 @@ if (E2E_MODE) {
       if (appTray && typeof appTray.activate === 'function') {
         appTray.activate();
       }
-    }
+    },
+    setPreflightProcesses: (list) => {
+      global.__examE2E.preflightProcesses = Array.isArray(list) ? list.slice() : null;
+    },
+    setPreflightRemoteSession: (value) => {
+      global.__examE2E.preflightRemoteSession = value === true;
+    },
+    setDisplaysOverride: (list) => {
+      e2eDisplaysOverride = Array.isArray(list) ? list.slice() : null;
+    },
+    requestEmergencyExit: () => requestEmergencyExit(),
+    getSessionFile: () => shellSession.sessionFile()
   };
 }
 
@@ -2104,6 +2333,26 @@ function registerIpcHandlers() {
 
   handleHome('home:start-exam', (_event, id) => startExam(id));
 
+  handleHome(
+    'home:run-preflight',
+    async (_event, examId) => {
+      const exam = store.listExams().find((item) => item.id === examId);
+      if (!exam) {
+        return { ok: false, error: '考试不存在' };
+      }
+      const result = await runPreflightForExam(exam);
+      store.recordAudit('preflight-check', {
+        examId: exam.id,
+        examName: exam.name,
+        blocked: result.blocked,
+        warnings: result.warnings,
+        items: result.items.map((item) => `${item.id}:${item.status}`)
+      });
+      return result;
+    },
+    () => ({ ok: false, error: '无效请求' })
+  );
+
   handleHome('home:set-exam-favorite', (_event, id, value) => {
     const result = store.setExamFavorite(id, value);
     if (result && result.ok) {
@@ -2271,6 +2520,18 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   isQuitting = true;
+});
+
+// 进程退出时若考试仍在进行，记录退出码哈希供下次启动判断异常退出
+process.on('exit', (code) => {
+  if (!currentExam || !getExamWindow()) {
+    return;
+  }
+  try {
+    shellSession.markExitCode(code == null ? 0 : code);
+  } catch (err) {
+    // 忽略退出时的写入失败
+  }
 });
 
 // 关机 / 注销时系统直接结束会话：标记退出态，不拦截窗口关闭，避免阻止系统关机
@@ -2478,10 +2739,20 @@ if (ensureAdministrator()) {
             });
           }
         });
+        // 壳会话：仅检查 24 小时内是否有未正常结束的考试，不读取任何页面状态
+        const resumable = shellSession.peekResumable();
+        if (resumable.reason === 'expired' && resumable.session) {
+          store.recordAudit('session-expired', {
+            examId: resumable.session.examId || '',
+            examName: resumable.session.name || '',
+            examUrl: resumable.session.url || ''
+          });
+        }
+
         // 先建托盘再建主界面：启动最小化到托盘需要据此决定是否显示窗口
         createAppTray();
         const hideOnStart =
-          (Boolean(initialCliOptions.exam) && !startupCliError) ||
+          ((Boolean(initialCliOptions.exam) || Boolean(resumable.resume)) && !startupCliError) ||
           (store.getStartMinimized() && Boolean(appTray) && !pendingExamFile &&
             !initialCliOptions.profile && !startupCliError);
         createHomeWindow({ showOnReady: !hideOnStart });
@@ -2495,7 +2766,8 @@ if (ensureAdministrator()) {
           detail: {
             minimized: hideOnStart,
             updateCheckMode: store.getUpdateCheckMode(),
-            exam: initialCliOptions.exam || ''
+            exam: initialCliOptions.exam || '',
+            sessionResume: Boolean(resumable.resume)
           }
         });
         // 启动参数带入的配置文件：等主界面显示后再导入（E2E 由测试钩子显式触发）
@@ -2506,8 +2778,14 @@ if (ensureAdministrator()) {
         // 启动自动检查：仅自动/仅通知模式调度；内部延迟 5 秒且单次调度
         scheduleAutoUpdateCheck();
         if (startupCliError) {
+          if (resumable.resume) {
+            shellSession.clearSession();
+          }
           showErrorDialogAfterHomeVisible('启动参数处理失败', startupCliError);
         } else if (initialCliOptions.exam) {
+          if (resumable.resume) {
+            shellSession.clearSession();
+          }
           startExamByTarget(initialCliOptions.exam, { skipConfirm: true, from: 'cli' })
             .then((result) => {
               if (!result || !result.ok) {
@@ -2521,6 +2799,11 @@ if (ensureAdministrator()) {
               console.warn('[main] 命令行进入考试失败：', err && err.message ? err.message : err);
               showHomeWindow();
             });
+        } else if (resumable.resume) {
+          resumeExamFromSession(resumable.session).catch((err) => {
+            console.warn('[main] 重开考试会话失败：', err && err.message ? err.message : err);
+            showHomeWindow();
+          });
         }
       })
       .catch((err) => {
