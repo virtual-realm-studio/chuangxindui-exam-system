@@ -863,6 +863,24 @@ function Get-RawTimeWindowInfo([string]$RawJson) {
   return @{ Start = $start; End = $end }
 }
 
+function Get-FileHashHex([string]$FilePath, [string]$Algorithm) {
+  $stream = $null
+  $hasher = $null
+  try {
+    $stream = [System.IO.File]::Open($FilePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+    if ($Algorithm -eq 'SHA512') {
+      $hasher = [System.Security.Cryptography.SHA512]::Create()
+    } else {
+      $hasher = [System.Security.Cryptography.SHA256]::Create()
+    }
+    $hashBytes = $hasher.ComputeHash($stream)
+    return ([System.BitConverter]::ToString($hashBytes) -replace '-', '').ToLowerInvariant()
+  } finally {
+    if ($null -ne $hasher) { $hasher.Dispose() }
+    if ($null -ne $stream) { $stream.Dispose() }
+  }
+}
+
 function Test-PackageIntact {
   $fixedFiles = @('一键开考.cmd', 'start-exam.ps1', 'exam-package.json', 'exam-package.cxdprofile', 'README.txt', 'SHA256SUMS.txt')
   foreach ($rel in $fixedFiles) {
@@ -944,7 +962,7 @@ function Test-PackageIntact {
     if ($rel -eq 'SHA256SUMS.txt') { continue }
     if (-not $sumMap.ContainsKey($rel)) { throw $script:ErrDamaged }
     $full = Resolve-PackageFile $rel
-    $actual = (Get-FileHash -LiteralPath $full -Algorithm SHA256).Hash.ToLowerInvariant()
+    $actual = Get-FileHashHex $full 'SHA256'
     if ($actual -ne $sumMap[$rel]) { throw $script:ErrDamaged }
   }
 
@@ -959,7 +977,7 @@ function Test-PackageIntact {
     $full = Resolve-PackageFile $rel
     Assert-True (Test-Path -LiteralPath $full -PathType Leaf) $script:ErrDamaged
     $actualSize = (Get-Item -LiteralPath $full).Length
-    $actualHash = (Get-FileHash -LiteralPath $full -Algorithm SHA256).Hash.ToLowerInvariant()
+    $actualHash = Get-FileHashHex $full 'SHA256'
     Assert-True ([string]$item.size -eq [string]$actualSize) $script:ErrDamaged
     Assert-True (([string]$item.sha256).ToLowerInvariant() -eq $actualHash) $script:ErrDamaged
     $manifestFileMap[$rel] = $true
@@ -969,13 +987,13 @@ function Test-PackageIntact {
   }
 
   $configPath = Resolve-PackageFile 'exam-package.cxdprofile'
-  $configActualHash = (Get-FileHash -LiteralPath $configPath -Algorithm SHA256).Hash.ToLowerInvariant()
+  $configActualHash = Get-FileHashHex $configPath 'SHA256'
   Assert-True ($configActualHash -eq $configSha256) $script:ErrDamaged
 
   $installerItem = Get-Item -LiteralPath $installerPath
   Assert-True ([long]$installerItem.Length -eq [long]$installerSize) $script:ErrDamaged
-  $installerActualSha256 = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
-  $installerActualSha512 = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA512).Hash.ToLowerInvariant()
+  $installerActualSha256 = Get-FileHashHex $installerPath 'SHA256'
+  $installerActualSha512 = Get-FileHashHex $installerPath 'SHA512'
   Assert-True ($installerActualSha256 -eq $installerSha256) $script:ErrDamaged
   Assert-True ($installerActualSha512 -eq $installerSha512) $script:ErrDamaged
 
