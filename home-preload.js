@@ -44,6 +44,8 @@ contextBridge.exposeInMainWorld('homeAPI', {
   resetSettings: () => ipcRenderer.invoke('home:reset-settings'),
   exportProfile: () => ipcRenderer.invoke('home:export-profile'),
   importProfile: () => ipcRenderer.invoke('home:import-profile'),
+  exportExamPackage: (payload) => ipcRenderer.invoke('home:export-exam-package', payload),
+  cancelExamPackageExport: () => ipcRenderer.invoke('home:cancel-exam-package-export'),
   listBackups: () => ipcRenderer.invoke('home:list-backups'),
   restoreBackup: (name) => ipcRenderer.invoke('home:restore-backup', name),
   exportExam: (id) => ipcRenderer.invoke('home:export-exam', id),
@@ -74,5 +76,10 @@ contextBridge.exposeInMainWorld('homeAPI', {
     const l = () => cb();
     ipcRenderer.on('home:refresh-state', l);
     return () => ipcRenderer.removeListener('home:refresh-state', l);
+  },
+  onExamPackageProgress: (cb) => {
+    const l = (_e, payload) => cb(payload);
+    ipcRenderer.on('home:exam-package-progress', l);
+    return () => ipcRenderer.removeListener('home:exam-package-progress', l);
   }
 });

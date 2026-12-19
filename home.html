@@ -545,6 +545,7 @@
                 <div class="setting-button-row">
                   <button type="button" class="btn btn-secondary" id="btnExportProfile">导出方案</button>
                   <button type="button" class="btn btn-secondary" id="btnImportProfile">导入方案</button>
+                  <button type="button" class="btn btn-secondary" id="btnExportExamPackage">导出考试包</button>
                 </div>
                 <button type="button" class="btn btn-danger-outline" id="btnResetSettings">恢复默认设置</button>
               </div>
@@ -742,6 +743,79 @@
       <div class="modal-foot">
         <button type="button" class="btn btn-secondary" id="btnResetCancel">取消</button>
         <button type="button" class="btn btn-danger" id="btnResetOk">恢复默认</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-layer" id="packageExportModal" hidden>
+    <div class="modal-backdrop" data-close="package-export"></div>
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="packageExportTitle">
+      <div class="modal-head">
+        <h3 class="modal-title" id="packageExportTitle">导出考试包</h3>
+        <button type="button" class="icon-btn" data-close="package-export" aria-label="关闭" title="关闭">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true">
+            <path d="M6 6l12 12"></path>
+            <path d="M18 6L6 18"></path>
+          </svg>
+        </button>
+      </div>
+
+      <div id="packageExportFormView">
+        <div class="field">
+          <label for="packageExamSelect">选择考试 <span class="req" aria-hidden="true">*</span></label>
+          <select class="filter-select package-select" id="packageExamSelect"></select>
+          <p class="package-empty" id="packageExamEmpty" hidden>还没有自定义考试，请先新建考试</p>
+        </div>
+
+        <div class="field">
+          <label for="packageDescription">考试说明（可选）</label>
+          <textarea class="input package-textarea" id="packageDescription" rows="3" maxlength="500" placeholder="填写考试说明，将展示在考试包 README 中"></textarea>
+          <p class="package-hint"><span id="packageDescriptionCount">0</span> / 500</p>
+        </div>
+
+        <div class="field">
+          <span class="package-label">建议进入时间段（可选）</span>
+          <div class="package-time-row">
+            <label class="package-time-field" for="packageWindowStart">
+              <span>开始时间</span>
+              <input class="input" id="packageWindowStart" type="datetime-local" />
+            </label>
+            <label class="package-time-field" for="packageWindowEnd">
+              <span>结束时间</span>
+              <input class="input" id="packageWindowEnd" type="datetime-local" />
+            </label>
+          </div>
+          <p class="field-error" id="packageWindowError" hidden></p>
+        </div>
+
+        <p class="package-hint">考试包仅包含所选的一场考试，考试时仍需联网加载考试页面；时间窗口仅作提示，不会阻止考生进入考试。</p>
+        <p class="form-error" id="packageExportFormError" role="alert" hidden></p>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-secondary" id="btnPackageExportCancel">取消</button>
+          <button type="button" class="btn btn-primary" id="btnPackageExportSubmit">生成考试包</button>
+        </div>
+      </div>
+
+      <div id="packageExportProgressView" hidden>
+        <p class="package-stage" id="packageExportStage">正在准备…</p>
+        <div class="package-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="packageExportProgress">
+          <div class="package-progress-bar" id="packageExportBar"></div>
+        </div>
+        <p class="package-detail" id="packageExportDetail"></p>
+        <p class="form-error" id="packageExportProgressError" role="alert" hidden></p>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-secondary" id="btnPackageExportAbort">取消导出</button>
+          <button type="button" class="btn btn-secondary" id="btnPackageExportRetry" hidden>重试</button>
+          <button type="button" class="btn btn-primary" id="btnPackageExportDone" hidden>关闭</button>
+        </div>
+      </div>
+
+      <div id="packageExportSuccessView" hidden>
+        <p class="confirm-desc">考试包已生成：<span class="package-success-name" id="packageExportSuccessName"></span></p>
+        <p class="package-detail" id="packageExportSuccessDetail"></p>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-primary" id="btnPackageExportSuccessClose">关闭</button>
+        </div>
       </div>
     </div>
   </div>

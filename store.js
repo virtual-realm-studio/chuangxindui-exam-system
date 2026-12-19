@@ -28,6 +28,49 @@ const RUNTIME_LOG_CATEGORIES = ['update', 'startup'];
 const RUNTIME_LOG_LEVELS = ['info', 'success', 'warn', 'error'];
 const PROFILE_FORMAT = 'cxdprofile';
 const PROFILE_VERSION = 1;
+// 2.4.0 考试包配置格式（后缀仍为 .cxdprofile，但 format 不同，旧客户端会在格式校验处明确失败）
+const PACKAGE_FORMAT = 'cxdexam-package';
+const PACKAGE_SCHEMA_VERSION = 2;
+// 考试包设置快照白名单（共 22 个顶层字段）；新增设置默认不进入包
+const PACKAGE_SETTINGS_WHITELIST = [
+  'theme',
+  'accentColor',
+  'uiScale',
+  'compactMode',
+  'highContrast',
+  'closeBehavior',
+  'trayAction',
+  'startMinimized',
+  'startMaximized',
+  'rememberWindow',
+  'examSort',
+  'examView',
+  'skipExamConfirm',
+  'exitExamAction',
+  'notifications',
+  'patrolEnabled',
+  'keyboardLockEnabled',
+  'updateCheckMode',
+  'autoDownloadUpdate',
+  'autoInstallOnQuit',
+  'autoBackup',
+  'backupLimit'
+];
+const PACKAGE_ERRORS = {
+  damaged: '考试包文件不完整或已损坏，请联系组织者重新获取考试包。',
+  mismatch: '考试包清单与配置不一致，请联系组织者重新获取考试包。',
+  schemaTooHigh: '考试包版本过高，请升级创新队考试系统后重试。',
+  examInvalid: '考试包必须且只能包含一场有效考试。',
+  entryMismatch: '考试包入口与考试信息不一致，请联系组织者重新获取考试包。',
+  timeWindowInvalid: '考试包时间窗口格式无效，请联系组织者重新获取考试包。',
+  formatInvalid: '考试包格式或版本无效，请联系组织者重新获取考试包。',
+  configInvalid: '考试包配置无效，请联系组织者重新获取考试包。',
+  clientTooLow: '当前客户端版本过低，请升级创新队考试系统后重试。',
+  profileGuide: '这是考试包配置文件，请解压考试包后双击「一键开考.cmd」'
+};
+const ISO_WITH_OFFSET = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?(?:Z|[+-]\d{2}:\d{2})$/;
+const SHA256_HEX = /^[a-fA-F0-9]{64}$/;
+const SHA512_HEX = /^[a-fA-F0-9]{128}$/;
 const GROUP_MAX = 30;
 const TAG_MAX_COUNT = 10;
 const TAG_MAX_LENGTH = 20;
@@ -1373,6 +1416,10 @@ function parseProfileFile(text) {
     return { ok: false, error: '文件内容不是有效的 JSON' };
   }
 
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.format === PACKAGE_FORMAT) {
+    return { ok: false, error: PACKAGE_ERRORS.profileGuide };
+  }
+
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed.format !== PROFILE_FORMAT) {
     return { ok: false, error: '不是有效的创新队考试配置方案' };
   }
@@ -1471,6 +1518,446 @@ function importProfile(input) {
 
   if (!save(next)) return { ok: false, error: SAVE_FAILED_ERROR };
   return { ok: true, examCount: exams.length };
+}
+
+/* =========================================================
+   考试包配置（2.4.0）：解析、快照白名单、覆盖 / 追加导入
+   ========================================================= */
+
+function isValidVersion(value) {
+  return parseVersionInfo(value) !== null;
+}
+
+function parseVersionInfo(version) {
+  if (typeof version !== 'string') return null;
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(version.trim());
+  if (!match) return null;
+  const prerelease = match[4] ? match[4].split('.') : [];
+  if (prerelease.some((part) => !part)) return null;
+  return {
+    core: [Number(match[1]), Number(match[2]), Number(match[3])],
+    prerelease
+  };
+}
+
+// 版本比较：逐段数字比较；同核心版本下预发布版低于正式版；无法解析返回 null
+function compareVersions(a, b) {
+  const left = parseVersionInfo(a);
+  const right = parseVersionInfo(b);
+  if (!left || !right) return null;
+  for (let i = 0; i < 3; i += 1) {
+    if (left.core[i] > right.core[i]) return 1;
+    if (left.core[i] < right.core[i]) return -1;
+  }
+  if (!left.prerelease.length && !right.prerelease.length) return 0;
+  if (!left.prerelease.length) return 1;
+  if (!right.prerelease.length) return -1;
+  const length = Math.max(left.prerelease.length, right.prerelease.length);
+  for (let i = 0; i < length; i += 1) {
+    const l = left.prerelease[i];
+    const r = right.prerelease[i];
+    if (l === undefined) return -1;
+    if (r === undefined) return 1;
+    const lNum = /^\d+$/.test(l);
+    const rNum = /^\d+$/.test(r);
+    if (lNum && rNum) {
+      const diff = Number(l) - Number(r);
+      if (diff !== 0) return diff > 0 ? 1 : -1;
+    } else if (lNum !== rNum) {
+      return lNum ? -1 : 1;
+    } else if (l !== r) {
+      return l > r ? 1 : -1;
+    }
+  }
+  return 0;
+}
+
+function parseIsoWithOffset(value) {
+  if (typeof value !== 'string') return null;
+  const text = value.trim();
+  if (!ISO_WITH_OFFSET.test(text)) return null;
+  const ms = Date.parse(text);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+// 导出表单时间窗口校验：起止同时为空或同时填写，且 start < end
+function normalizeExportTimeWindow(startRaw, endRaw) {
+  const start = typeof startRaw === 'string' ? startRaw.trim() : '';
+  const end = typeof endRaw === 'string' ? endRaw.trim() : '';
+  if (!start && !end) return { ok: true, timeWindow: null };
+  if (!start || !end) return { ok: false, error: '请同时填写开始时间和结束时间' };
+  const startMs = parseIsoWithOffset(start);
+  const endMs = parseIsoWithOffset(end);
+  if (startMs === null || endMs === null) {
+    return { ok: false, error: '时间窗口格式无效' };
+  }
+  if (endMs <= startMs) return { ok: false, error: '结束时间必须晚于开始时间' };
+  return { ok: true, timeWindow: { start, end } };
+}
+
+// 考试包内时间窗口校验：null 或带时区偏移的 ISO 8601 且 start < end
+function validatePackageTimeWindow(raw) {
+  if (raw === null || raw === undefined) return { ok: true, timeWindow: null };
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: PACKAGE_ERRORS.timeWindowInvalid };
+  }
+  const startMs = parseIsoWithOffset(raw.start);
+  const endMs = parseIsoWithOffset(raw.end);
+  if (startMs === null || endMs === null || endMs <= startMs) {
+    return { ok: false, error: PACKAGE_ERRORS.timeWindowInvalid };
+  }
+  return { ok: true, timeWindow: { start: raw.start.trim(), end: raw.end.trim() } };
+}
+
+// 说明字段：纯文本，保留换行，去除控制字符，最长 500 字符
+function sanitizeDescription(value) {
+  if (typeof value !== 'string') return '';
+  const text = value
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '')
+    .trim();
+  return Array.from(text).slice(0, 500).join('');
+}
+
+function isSafePackageRelativePath(value) {
+  if (typeof value !== 'string' || !value) return false;
+  if (value.startsWith('/') || value.startsWith('\\')) return false;
+  if (value.includes('\\') || value.includes(':')) return false;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 32 || code === 127) return false;
+  }
+  const segments = value.split('/');
+  for (const segment of segments) {
+    if (!segment || segment === '.' || segment === '..') return false;
+    if (/[*?"<>|]/.test(segment)) return false;
+    if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(segment)) return false;
+  }
+  return true;
+}
+
+// 设置快照只取白名单字段，其余字段（含窗口位置、开机启动等）绝不进入包
+function pickPackageSettings(raw) {
+  const cleaned = sanitizeSettings(raw);
+  const result = {};
+  PACKAGE_SETTINGS_WHITELIST.forEach((key) => {
+    result[key] = key === 'notifications' ? { ...cleaned.notifications } : cleaned[key];
+  });
+  return result;
+}
+
+function pickPackageExamFields(checked) {
+  return {
+    name: checked.name,
+    url: checked.url,
+    icon: checked.icon,
+    group: checked.group,
+    tags: checked.tags.slice(),
+    favorite: checked.favorite,
+    notes: checked.notes,
+    patrolEnabled: checked.patrolEnabled,
+    keyboardLockEnabled: checked.keyboardLockEnabled
+  };
+}
+
+// 构造考试包配置（format: cxdexam-package，version/schemaVersion: 2）
+function buildExamPackagePayload(input) {
+  const source = input && typeof input === 'object' ? input : {};
+  const examId = typeof source.examId === 'string' ? source.examId : '';
+  if (examId === BUILTIN_EXAM.id) return { ok: false, error: '内置考试不可导出' };
+
+  const data = load();
+  const exam = data.exams.find((item) => item.id === examId);
+  if (!exam) return { ok: false, error: '考试不存在' };
+
+  const checked = validateInput(exam);
+  if (!checked.ok) return { ok: false, error: checked.error };
+
+  const appVersion = typeof source.appVersion === 'string' ? source.appVersion.trim() : '';
+  const minClientVersion = typeof source.minClientVersion === 'string' && source.minClientVersion.trim()
+    ? source.minClientVersion.trim()
+    : appVersion;
+  if (!isValidVersion(appVersion) || !isValidVersion(minClientVersion)) {
+    return { ok: false, error: PACKAGE_ERRORS.formatInvalid };
+  }
+
+  const timeWindowResult = validatePackageTimeWindow(source.timeWindow === undefined ? null : source.timeWindow);
+  if (!timeWindowResult.ok) return { ok: false, error: timeWindowResult.error };
+
+  const installerRaw = source.installer && typeof source.installer === 'object' ? source.installer : {};
+  const installer = {
+    file: typeof installerRaw.file === 'string' ? installerRaw.file : '',
+    originalName: typeof installerRaw.originalName === 'string' ? installerRaw.originalName : '',
+    version: typeof installerRaw.version === 'string' ? installerRaw.version.trim() : '',
+    size: Number(installerRaw.size),
+    sha256: typeof installerRaw.sha256 === 'string' ? installerRaw.sha256.toLowerCase() : '',
+    sha512: typeof installerRaw.sha512 === 'string' ? installerRaw.sha512.toLowerCase() : ''
+  };
+  const expectedInstallerFile = `installer/ChuangxinExamSystem-Setup-${appVersion}.exe`;
+  if (
+    !isSafePackageRelativePath(installer.file) ||
+    installer.file !== expectedInstallerFile ||
+    !installer.originalName ||
+    installer.version !== appVersion ||
+    !Number.isInteger(installer.size) ||
+    installer.size <= 0 ||
+    !SHA256_HEX.test(installer.sha256) ||
+    !SHA512_HEX.test(installer.sha512)
+  ) {
+    return { ok: false, error: PACKAGE_ERRORS.configInvalid };
+  }
+
+  const packageId = typeof source.packageId === 'string' && source.packageId.trim()
+    ? source.packageId.trim()
+    : crypto.randomUUID();
+  const exportedAt = typeof source.exportedAt === 'string' && source.exportedAt
+    ? source.exportedAt
+    : new Date().toISOString();
+  const description = sanitizeDescription(source.description);
+
+  return {
+    ok: true,
+    payload: {
+      format: PACKAGE_FORMAT,
+      version: PACKAGE_SCHEMA_VERSION,
+      schemaVersion: PACKAGE_SCHEMA_VERSION,
+      app: '创新队考试系统',
+      exportedAt,
+      package: {
+        packageId,
+        appVersion,
+        minClientVersion,
+        description,
+        timeWindow: timeWindowResult.timeWindow,
+        entry: {
+          examIndex: 0,
+          examName: checked.name,
+          examUrl: checked.url
+        },
+        installer
+      },
+      settings: pickPackageSettings(data),
+      exams: [pickPackageExamFields(checked)]
+    }
+  };
+}
+
+// 解析考试包配置；任何失败整包拒绝
+function parseExamPackageFile(text, options) {
+  if (typeof text !== 'string') return { ok: false, error: PACKAGE_ERRORS.damaged };
+
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    return { ok: false, error: PACKAGE_ERRORS.damaged };
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed.format !== PACKAGE_FORMAT) {
+    return { ok: false, error: PACKAGE_ERRORS.formatInvalid };
+  }
+
+  const schemaVersion = parsed.schemaVersion;
+  const version = parsed.version;
+  if (
+    (Number.isInteger(schemaVersion) && schemaVersion > PACKAGE_SCHEMA_VERSION) ||
+    (Number.isInteger(version) && version > PACKAGE_SCHEMA_VERSION)
+  ) {
+    return { ok: false, error: PACKAGE_ERRORS.schemaTooHigh };
+  }
+  if (schemaVersion !== PACKAGE_SCHEMA_VERSION || version !== PACKAGE_SCHEMA_VERSION) {
+    return { ok: false, error: PACKAGE_ERRORS.formatInvalid };
+  }
+
+  const pkg = parsed.package;
+  if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) {
+    return { ok: false, error: PACKAGE_ERRORS.configInvalid };
+  }
+
+  const packageId = typeof pkg.packageId === 'string' ? pkg.packageId.trim() : '';
+  const appVersion = typeof pkg.appVersion === 'string' ? pkg.appVersion.trim() : '';
+  const minClientVersion = typeof pkg.minClientVersion === 'string' ? pkg.minClientVersion.trim() : '';
+  if (!packageId || !isValidVersion(appVersion) || !isValidVersion(minClientVersion)) {
+    return { ok: false, error: PACKAGE_ERRORS.configInvalid };
+  }
+  if (options && typeof options.currentVersion === 'string' && isValidVersion(options.currentVersion)) {
+    const compared = compareVersions(options.currentVersion, minClientVersion);
+    if (compared !== null && compared < 0) {
+      return { ok: false, error: PACKAGE_ERRORS.clientTooLow };
+    }
+  }
+
+  let description = '';
+  if (pkg.description !== undefined && pkg.description !== null) {
+    if (typeof pkg.description !== 'string' || Array.from(pkg.description).length > 500) {
+      return { ok: false, error: PACKAGE_ERRORS.configInvalid };
+    }
+    description = sanitizeDescription(pkg.description);
+  }
+
+  const timeWindowResult = validatePackageTimeWindow(pkg.timeWindow === undefined ? null : pkg.timeWindow);
+  if (!timeWindowResult.ok) return { ok: false, error: timeWindowResult.error };
+
+  const entry = pkg.entry;
+  if (
+    !entry ||
+    typeof entry !== 'object' ||
+    Array.isArray(entry) ||
+    entry.examIndex !== 0 ||
+    typeof entry.examName !== 'string' ||
+    typeof entry.examUrl !== 'string'
+  ) {
+    return { ok: false, error: PACKAGE_ERRORS.entryMismatch };
+  }
+
+  const installerRaw = pkg.installer;
+  if (!installerRaw || typeof installerRaw !== 'object' || Array.isArray(installerRaw)) {
+    return { ok: false, error: PACKAGE_ERRORS.configInvalid };
+  }
+  const installerFile = typeof installerRaw.file === 'string' ? installerRaw.file : '';
+  const expectedInstallerFile = `installer/ChuangxinExamSystem-Setup-${appVersion}.exe`;
+  if (
+    !isSafePackageRelativePath(installerFile) ||
+    installerFile !== expectedInstallerFile ||
+    typeof installerRaw.originalName !== 'string' ||
+    !installerRaw.originalName.trim() ||
+    typeof installerRaw.version !== 'string' ||
+    installerRaw.version.trim() !== appVersion ||
+    !Number.isInteger(installerRaw.size) ||
+    installerRaw.size <= 0 ||
+    typeof installerRaw.sha256 !== 'string' ||
+    !SHA256_HEX.test(installerRaw.sha256) ||
+    typeof installerRaw.sha512 !== 'string' ||
+    !SHA512_HEX.test(installerRaw.sha512)
+  ) {
+    return { ok: false, error: PACKAGE_ERRORS.configInvalid };
+  }
+  const installer = {
+    file: installerFile,
+    originalName: installerRaw.originalName.trim(),
+    version: appVersion,
+    size: installerRaw.size,
+    sha256: installerRaw.sha256.toLowerCase(),
+    sha512: installerRaw.sha512.toLowerCase()
+  };
+
+  if (!parsed.settings || typeof parsed.settings !== 'object' || Array.isArray(parsed.settings)) {
+    return { ok: false, error: PACKAGE_ERRORS.configInvalid };
+  }
+
+  if (!Array.isArray(parsed.exams) || parsed.exams.length !== 1) {
+    return { ok: false, error: PACKAGE_ERRORS.examInvalid };
+  }
+  const rawExam = parsed.exams[0];
+  if (!rawExam || typeof rawExam !== 'object' || Array.isArray(rawExam)) {
+    return { ok: false, error: PACKAGE_ERRORS.examInvalid };
+  }
+  const checked = validateInput(rawExam);
+  if (!checked.ok) return { ok: false, error: PACKAGE_ERRORS.examInvalid };
+
+  if (entry.examName !== checked.name || entry.examUrl !== checked.url) {
+    return { ok: false, error: PACKAGE_ERRORS.entryMismatch };
+  }
+
+  const exam = pickPackageExamFields(checked);
+  return {
+    ok: true,
+    package: {
+      packageId,
+      appVersion,
+      minClientVersion,
+      description,
+      timeWindow: timeWindowResult.timeWindow,
+      entry: { examIndex: 0, examName: checked.name, examUrl: checked.url },
+      installer
+    },
+    packageId,
+    appVersion,
+    minClientVersion,
+    description,
+    timeWindow: timeWindowResult.timeWindow,
+    entry: { examIndex: 0, examName: checked.name, examUrl: checked.url },
+    installer,
+    exportedAt: typeof parsed.exportedAt === 'string' ? parsed.exportedAt : '',
+    settings: pickPackageSettings(parsed.settings),
+    exam,
+    exams: [exam]
+  };
+}
+
+// 导入考试包配置：overwrite 只留包内考试；append 保留现有考试并更新同 URL 条目
+function importExamPackage(parsed, mode) {
+  if (mode !== 'overwrite' && mode !== 'append') {
+    return { ok: false, error: '无效的导入方式' };
+  }
+  if (!parsed || typeof parsed !== 'object' || !parsed.exam || !parsed.settings) {
+    return { ok: false, error: PACKAGE_ERRORS.configInvalid };
+  }
+
+  const checked = validateInput(parsed.exam);
+  if (!checked.ok) return { ok: false, error: PACKAGE_ERRORS.examInvalid };
+
+  const data = load();
+  if (data.autoBackup) {
+    createBackup();
+  }
+
+  const settings = pickPackageSettings(parsed.settings);
+  const now = Date.now();
+  let exams;
+  let examOrder;
+  let targetExam;
+
+  if (mode === 'overwrite') {
+    targetExam = {
+      id: crypto.randomUUID(),
+      ...pickPackageExamFields(checked),
+      createdAt: now,
+      lastUsedAt: 0
+    };
+    exams = [targetExam];
+    examOrder = [targetExam.id];
+  } else {
+    const targetUrl = normalizeUrl(checked.url);
+    const existingIndex = data.exams.findIndex((item) => normalizeUrl(item.url) === targetUrl);
+    if (existingIndex !== -1) {
+      const base = data.exams[existingIndex];
+      targetExam = {
+        ...base,
+        ...pickPackageExamFields(checked)
+      };
+      exams = data.exams.slice();
+      exams[existingIndex] = targetExam;
+      examOrder = data.examOrder.slice();
+    } else {
+      targetExam = {
+        id: crypto.randomUUID(),
+        ...pickPackageExamFields(checked),
+        createdAt: now,
+        lastUsedAt: 0
+      };
+      exams = [targetExam, ...data.exams];
+      examOrder = buildExamOrder([targetExam.id, ...data.examOrder], exams);
+    }
+  }
+
+  const next = {
+    ...data,
+    ...settings,
+    windowBounds: data.windowBounds,
+    lastView: data.lastView,
+    launchOnBoot: data.launchOnBoot,
+    exams,
+    examOrder
+  };
+
+  if (!save(next)) return { ok: false, error: SAVE_FAILED_ERROR };
+  return {
+    ok: true,
+    mode,
+    exam: targetExam,
+    examCount: exams.length
+  };
 }
 
 /* =========================================================
@@ -1611,6 +2098,10 @@ module.exports = {
   EXIT_EXAM_ACTIONS,
   BACKUP_LIMITS,
   PROFILE_FORMAT,
+  PACKAGE_FORMAT,
+  PACKAGE_SCHEMA_VERSION,
+  PACKAGE_SETTINGS_WHITELIST,
+  PACKAGE_ERRORS,
   GROUP_MAX,
   NOTES_MAX,
   NOTIFICATION_KEYS,
@@ -1684,6 +2175,16 @@ module.exports = {
   buildProfilePayload,
   parseProfileFile,
   importProfile,
+  isValidVersion,
+  compareVersions,
+  normalizeExportTimeWindow,
+  validatePackageTimeWindow,
+  sanitizeDescription,
+  isSafePackageRelativePath,
+  pickPackageSettings,
+  buildExamPackagePayload,
+  parseExamPackageFile,
+  importExamPackage,
   createBackup,
   backupIfNeeded,
   listBackups,

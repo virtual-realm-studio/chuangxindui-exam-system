@@ -108,6 +108,10 @@
     backupList: [],
     resetSubmitting: false,
     profileBusy: false,
+    packageBusy: false,
+    packageExporting: false,
+    packageCloseAfterCancel: false,
+    packageLastPayload: null,
     runtimeLogs: [],
     runtimeLogCategory: '',
     runtimeLogLoading: false,
@@ -182,6 +186,7 @@
     subscribeUpdateAvailable();
     subscribeThemeAppearance();
     subscribeRefreshState();
+    subscribeExamPackageProgress();
     refreshState();
   }
 
@@ -294,6 +299,32 @@
       'btnOpenBackups',
       'btnExportProfile',
       'btnImportProfile',
+      'btnExportExamPackage',
+      'packageExportModal',
+      'packageExportFormView',
+      'packageExportProgressView',
+      'packageExportSuccessView',
+      'packageExamSelect',
+      'packageExamEmpty',
+      'packageDescription',
+      'packageDescriptionCount',
+      'packageWindowStart',
+      'packageWindowEnd',
+      'packageWindowError',
+      'packageExportFormError',
+      'btnPackageExportCancel',
+      'btnPackageExportSubmit',
+      'packageExportStage',
+      'packageExportProgress',
+      'packageExportBar',
+      'packageExportDetail',
+      'packageExportProgressError',
+      'btnPackageExportAbort',
+      'btnPackageExportRetry',
+      'btnPackageExportDone',
+      'packageExportSuccessName',
+      'packageExportSuccessDetail',
+      'btnPackageExportSuccessClose',
       'btnResetSettings',
       'btnOpenAuditLogs',
       'btnExportDiagnostics',
@@ -475,6 +506,24 @@
     }
   }
 
+  function subscribeExamPackageProgress() {
+    if (!api || typeof api.onExamPackageProgress !== 'function') {
+      return;
+    }
+
+    try {
+      var unsubscribe = api.onExamPackageProgress(function (payload) {
+        handlePackageProgress(payload);
+      });
+
+      if (typeof unsubscribe === 'function') {
+        window.addEventListener('beforeunload', unsubscribe, { once: true });
+      }
+    } catch (err) {
+      /* 考试包进度订阅失败不影响主界面使用 */
+    }
+  }
+
   function subscribeImportResult() {
     if (!api || typeof api.onImportResult !== 'function') {
       return;
@@ -487,6 +536,13 @@
           var examCount = isFinite(rawCount) && rawCount >= 0 ? Math.floor(rawCount) : 0;
           refreshState().then(function () {
             toast('已导入考试方案（共 ' + examCount + ' 个自定义考试）', 'success');
+          });
+          return;
+        }
+
+        if (payload && payload.kind === 'package-cancelled') {
+          refreshState().then(function () {
+            toast('已取消导入考试包', 'info');
           });
           return;
         }
@@ -2689,6 +2745,8 @@
     'exam-shortcut': '创建桌面快捷方式',
     'profile-export': '导出方案',
     'profile-import': '导入方案',
+    'exam-package-export': '导出考试包',
+    'exam-package-import': '导入考试包',
     'settings-reset': '恢复默认设置',
     'backup-restore': '恢复备份',
     'url-check': '检测网址连通性',
@@ -3783,6 +3841,44 @@
     if (dom.btnImportProfile) {
       dom.btnImportProfile.addEventListener('click', handleImportProfile);
     }
+    if (dom.btnExportExamPackage) {
+      dom.btnExportExamPackage.addEventListener('click', openPackageExportModal);
+    }
+    if (dom.packageExportModal) {
+      dom.packageExportModal.addEventListener('click', function (event) {
+        var closer = closestElement(event.target, '[data-close]');
+        if (closer && closer.dataset.close === 'package-export') {
+          closePackageExportModal();
+        }
+      });
+    }
+    if (dom.btnPackageExportCancel) {
+      dom.btnPackageExportCancel.addEventListener('click', closePackageExportModal);
+    }
+    if (dom.btnPackageExportSubmit) {
+      dom.btnPackageExportSubmit.addEventListener('click', handlePackageSubmit);
+    }
+    if (dom.btnPackageExportAbort) {
+      dom.btnPackageExportAbort.addEventListener('click', handlePackageAbort);
+    }
+    if (dom.btnPackageExportRetry) {
+      dom.btnPackageExportRetry.addEventListener('click', handlePackageRetry);
+    }
+    if (dom.btnPackageExportDone) {
+      dom.btnPackageExportDone.addEventListener('click', closePackageExportModal);
+    }
+    if (dom.btnPackageExportSuccessClose) {
+      dom.btnPackageExportSuccessClose.addEventListener('click', closePackageExportModal);
+    }
+    if (dom.packageDescription) {
+      dom.packageDescription.addEventListener('input', handlePackageDescriptionInput);
+    }
+    if (dom.packageWindowStart) {
+      dom.packageWindowStart.addEventListener('input', hidePackageWindowError);
+    }
+    if (dom.packageWindowEnd) {
+      dom.packageWindowEnd.addEventListener('input', hidePackageWindowError);
+    }
     if (dom.btnOpenAuditLogs) {
       dom.btnOpenAuditLogs.addEventListener('click', openAuditModal);
     }
@@ -4119,6 +4215,8 @@
         closeConfirm();
       } else if (layer === dom.backupModal) {
         closeBackupModal();
+      } else if (layer === dom.packageExportModal) {
+        closePackageExportModal();
       } else {
         closeResetModal();
       }
@@ -4173,6 +4271,9 @@
     }
     if (dom.backupModal && !dom.backupModal.hidden) {
       return dom.backupModal;
+    }
+    if (dom.packageExportModal && !dom.packageExportModal.hidden) {
+      return dom.packageExportModal;
     }
     if (dom.resetModal && !dom.resetModal.hidden) {
       return dom.resetModal;
@@ -5257,6 +5358,457 @@
       .catch(function () {
         toast('操作失败，请重试', 'error');
       });
+  }
+
+  /* =========================================================
+     导出考试包
+     ========================================================= */
+
+  function pad2(value) {
+    return value < 10 ? '0' + value : String(value);
+  }
+
+  // 时间窗口按 Asia/Shanghai（UTC+08:00）序列化，保证跨环境一致
+  function parseLocalDateTimeInput(value) {
+    var match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(String(value || ''));
+    if (!match) {
+      return null;
+    }
+    var year = Number(match[1]);
+    var month = Number(match[2]);
+    var day = Number(match[3]);
+    var hour = Number(match[4]);
+    var minute = Number(match[5]);
+    var second = Number(match[6] || 0);
+    var utc = Date.UTC(year, month - 1, day, hour, minute, second, 0);
+    var check = new Date(utc);
+    if (!isFinite(utc)) {
+      return null;
+    }
+    if (
+      check.getUTCFullYear() !== year ||
+      check.getUTCMonth() !== month - 1 ||
+      check.getUTCDate() !== day ||
+      check.getUTCHours() !== hour ||
+      check.getUTCMinutes() !== minute
+    ) {
+      return null;
+    }
+    var iso = year + '-' + pad2(month) + '-' + pad2(day) +
+      'T' + pad2(hour) + ':' + pad2(minute) + ':' + pad2(second) + '+08:00';
+    return { timestamp: utc, iso: iso };
+  }
+
+  function formatPackageBytes(value) {
+    var bytes = Number(value);
+    if (!isFinite(bytes) || bytes <= 0) {
+      return '0 B';
+    }
+    if (bytes < 1024) {
+      return Math.round(bytes) + ' B';
+    }
+    if (bytes < 1024 * 1024) {
+      return (bytes / 1024).toFixed(1) + ' KB';
+    }
+    if (bytes < 1024 * 1024 * 1024) {
+      return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+    }
+    return (bytes / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+  }
+
+  function handlePackageProgress(payload) {
+    if (!payload || typeof payload !== 'object') {
+      return;
+    }
+    var stage = typeof payload.stage === 'string' ? payload.stage : '';
+    var message = typeof payload.message === 'string' && payload.message ? payload.message : '正在处理…';
+    var percent = Number(payload.percent);
+    if (!isFinite(percent)) {
+      percent = 0;
+    }
+    percent = Math.max(0, Math.min(100, Math.round(percent)));
+    if (dom.packageExportStage) {
+      dom.packageExportStage.textContent = message;
+    }
+    if (dom.packageExportBar) {
+      dom.packageExportBar.style.width = percent + '%';
+    }
+    if (dom.packageExportProgress) {
+      dom.packageExportProgress.setAttribute('aria-valuenow', String(percent));
+    }
+    if (dom.packageExportDetail) {
+      if (stage === 'downloading') {
+        var transferred = Number(payload.transferred) || 0;
+        var total = Number(payload.total) || 0;
+        dom.packageExportDetail.textContent =
+          formatPackageBytes(transferred) + ' / ' + formatPackageBytes(total) + '（' + percent + '%）';
+      } else {
+        dom.packageExportDetail.textContent = percent + '%';
+      }
+    }
+  }
+
+  function setPackageExportView(view) {
+    if (dom.packageExportFormView) {
+      dom.packageExportFormView.hidden = view !== 'form';
+    }
+    if (dom.packageExportProgressView) {
+      dom.packageExportProgressView.hidden = view !== 'progress';
+    }
+    if (dom.packageExportSuccessView) {
+      dom.packageExportSuccessView.hidden = view !== 'success';
+    }
+  }
+
+  function showPackageFormError(message) {
+    if (!dom.packageExportFormError) {
+      return;
+    }
+    dom.packageExportFormError.textContent = message || '';
+    dom.packageExportFormError.hidden = !message;
+  }
+
+  function showPackageWindowError(message) {
+    if (!dom.packageWindowError) {
+      return;
+    }
+    dom.packageWindowError.textContent = message || '';
+    dom.packageWindowError.hidden = !message;
+  }
+
+  function hidePackageWindowError() {
+    showPackageWindowError('');
+  }
+
+  function resetPackageFormButtons() {
+    if (dom.btnPackageExportSubmit) {
+      dom.btnPackageExportSubmit.disabled = false;
+      dom.btnPackageExportSubmit.textContent = '生成考试包';
+    }
+    if (dom.btnPackageExportCancel) {
+      dom.btnPackageExportCancel.disabled = false;
+    }
+  }
+
+  function syncPackageExamOptions() {
+    if (!dom.packageExamSelect) {
+      return;
+    }
+    var custom = state.exams.filter(function (exam) {
+      return exam && !exam.builtin;
+    });
+    var current = dom.packageExamSelect.value;
+    dom.packageExamSelect.replaceChildren();
+
+    if (!custom.length) {
+      var emptyOption = document.createElement('option');
+      emptyOption.value = '';
+      emptyOption.textContent = '暂无可导出的自定义考试';
+      dom.packageExamSelect.appendChild(emptyOption);
+      dom.packageExamSelect.disabled = true;
+      if (dom.packageExamEmpty) {
+        dom.packageExamEmpty.hidden = false;
+      }
+      if (dom.btnPackageExportSubmit) {
+        dom.btnPackageExportSubmit.disabled = true;
+      }
+      return;
+    }
+
+    custom.forEach(function (exam) {
+      var option = document.createElement('option');
+      option.value = exam.id;
+      option.textContent = exam.name;
+      dom.packageExamSelect.appendChild(option);
+    });
+    dom.packageExamSelect.disabled = false;
+    if (dom.packageExamEmpty) {
+      dom.packageExamEmpty.hidden = true;
+    }
+    if (dom.btnPackageExportSubmit) {
+      dom.btnPackageExportSubmit.disabled = false;
+    }
+    if (current && custom.some(function (exam) { return exam.id === current; })) {
+      dom.packageExamSelect.value = current;
+    }
+  }
+
+  function openPackageExportModal() {
+    if (!dom.packageExportModal) {
+      return;
+    }
+    state.packageBusy = false;
+    state.packageExporting = false;
+    state.packageCloseAfterCancel = false;
+    state.packageLastPayload = null;
+    if (dom.packageDescription) {
+      dom.packageDescription.value = '';
+    }
+    if (dom.packageDescriptionCount) {
+      dom.packageDescriptionCount.textContent = '0';
+    }
+    if (dom.packageWindowStart) {
+      dom.packageWindowStart.value = '';
+    }
+    if (dom.packageWindowEnd) {
+      dom.packageWindowEnd.value = '';
+    }
+    showPackageFormError('');
+    hidePackageWindowError();
+    if (dom.packageExportProgressError) {
+      dom.packageExportProgressError.hidden = true;
+      dom.packageExportProgressError.textContent = '';
+    }
+    resetPackageFormButtons();
+    setPackageExportView('form');
+    syncPackageExamOptions();
+    showModal(
+      dom.packageExportModal,
+      dom.packageExamSelect && !dom.packageExamSelect.disabled
+        ? dom.packageExamSelect
+        : dom.btnPackageExportCancel
+    );
+  }
+
+  function closePackageExportModal() {
+    if (!dom.packageExportModal || dom.packageExportModal.hidden) {
+      return;
+    }
+    if (state.packageBusy) {
+      state.packageCloseAfterCancel = true;
+      if (api && typeof api.cancelExamPackageExport === 'function') {
+        Promise.resolve().then(function () {
+          return api.cancelExamPackageExport();
+        }).catch(function () {
+          /* 取消失败时保持窗口，等待导出自然结束 */
+        });
+      }
+      return;
+    }
+    hideModal(dom.packageExportModal);
+  }
+
+  function handlePackageDescriptionInput() {
+    if (!dom.packageDescriptionCount || !dom.packageDescription) {
+      return;
+    }
+    var length = Array.from(dom.packageDescription.value || '').length;
+    dom.packageDescriptionCount.textContent = String(Math.min(length, 500));
+  }
+
+  function validatePackageForm() {
+    var custom = state.exams.filter(function (exam) {
+      return exam && !exam.builtin;
+    });
+    var examId = dom.packageExamSelect ? dom.packageExamSelect.value : '';
+    if (!custom.length) {
+      return { ok: false, error: '还没有自定义考试，请先新建考试' };
+    }
+    if (!examId) {
+      return { ok: false, error: '请选择要导出的考试' };
+    }
+    var description = dom.packageDescription ? dom.packageDescription.value : '';
+    if (Array.from(description).length > 500) {
+      return { ok: false, error: '考试说明不能超过 500 个字符' };
+    }
+    var startValue = dom.packageWindowStart ? dom.packageWindowStart.value.trim() : '';
+    var endValue = dom.packageWindowEnd ? dom.packageWindowEnd.value.trim() : '';
+    if ((!startValue && endValue) || (startValue && !endValue)) {
+      return { ok: false, windowError: '请同时填写开始时间和结束时间' };
+    }
+    var startIso = '';
+    var endIso = '';
+    if (startValue && endValue) {
+      var startInfo = parseLocalDateTimeInput(startValue);
+      var endInfo = parseLocalDateTimeInput(endValue);
+      if (!startInfo || !endInfo) {
+        return { ok: false, windowError: '请填写有效的时间' };
+      }
+      if (endInfo.timestamp <= startInfo.timestamp) {
+        return { ok: false, windowError: '结束时间必须晚于开始时间' };
+      }
+      startIso = startInfo.iso;
+      endIso = endInfo.iso;
+    }
+    return {
+      ok: true,
+      payload: {
+        examId: examId,
+        description: description,
+        start: startIso,
+        end: endIso
+      }
+    };
+  }
+
+  function handlePackageSubmit() {
+    if (state.packageBusy) {
+      return;
+    }
+    showPackageFormError('');
+    hidePackageWindowError();
+    var checked = validatePackageForm();
+    if (!checked.ok) {
+      if (checked.windowError) {
+        showPackageWindowError(checked.windowError);
+      } else {
+        showPackageFormError(checked.error);
+      }
+      return;
+    }
+    if (!api || typeof api.exportExamPackage !== 'function') {
+      showPackageFormError('操作失败，请重试');
+      return;
+    }
+    state.packageLastPayload = checked.payload;
+    startPackageExportRequest(checked.payload);
+  }
+
+  function restorePackageFormAfterCancel(request) {
+    state.packageBusy = false;
+    state.packageExporting = false;
+    resetPackageFormButtons();
+    setPackageExportView('form');
+    if (request === 'close') {
+      state.packageCloseAfterCancel = false;
+      hideModal(dom.packageExportModal);
+    }
+  }
+
+  function showPackageExportFailure(message) {
+    if (dom.btnPackageExportAbort) {
+      dom.btnPackageExportAbort.hidden = true;
+    }
+    if (dom.btnPackageExportDone) {
+      dom.btnPackageExportDone.hidden = false;
+    }
+    if (dom.btnPackageExportRetry) {
+      dom.btnPackageExportRetry.hidden = false;
+    }
+    if (dom.packageExportProgressError) {
+      dom.packageExportProgressError.textContent = message;
+      dom.packageExportProgressError.hidden = false;
+    }
+    if (state.packageCloseAfterCancel) {
+      state.packageCloseAfterCancel = false;
+    }
+    toast(message, 'error');
+  }
+
+  function startPackageExportRequest(payload) {
+    state.packageBusy = true;
+    state.packageExporting = true;
+    if (dom.btnPackageExportSubmit) {
+      dom.btnPackageExportSubmit.disabled = true;
+    }
+    if (dom.btnPackageExportCancel) {
+      dom.btnPackageExportCancel.disabled = true;
+    }
+    setPackageExportView('progress');
+    if (dom.packageExportStage) {
+      dom.packageExportStage.textContent = '请选择保存位置…';
+    }
+    if (dom.packageExportBar) {
+      dom.packageExportBar.style.width = '0%';
+    }
+    if (dom.packageExportDetail) {
+      dom.packageExportDetail.textContent = '';
+    }
+    if (dom.packageExportProgress) {
+      dom.packageExportProgress.setAttribute('aria-valuenow', '0');
+    }
+    if (dom.packageExportProgressError) {
+      dom.packageExportProgressError.hidden = true;
+      dom.packageExportProgressError.textContent = '';
+    }
+    if (dom.btnPackageExportAbort) {
+      dom.btnPackageExportAbort.hidden = false;
+      dom.btnPackageExportAbort.disabled = false;
+      dom.btnPackageExportAbort.textContent = '取消导出';
+    }
+    if (dom.btnPackageExportRetry) {
+      dom.btnPackageExportRetry.hidden = true;
+    }
+    if (dom.btnPackageExportDone) {
+      dom.btnPackageExportDone.hidden = true;
+    }
+
+    Promise.resolve()
+      .then(function () {
+        return api.exportExamPackage(payload);
+      })
+      .then(function (res) {
+        if (res && res.cancelled && !res.error) {
+          // 保存对话框取消：直接返回表单，不开始下载
+          restorePackageFormAfterCancel('form');
+          return;
+        }
+        if (res && res.cancelled) {
+          state.packageBusy = false;
+          state.packageExporting = false;
+          resetPackageFormButtons();
+          setPackageExportView('form');
+          toast('已取消导出考试包', 'info');
+          if (state.packageCloseAfterCancel) {
+            state.packageCloseAfterCancel = false;
+            hideModal(dom.packageExportModal);
+          }
+          return;
+        }
+        state.packageBusy = false;
+        state.packageExporting = false;
+        if (res && res.ok) {
+          if (dom.packageExportSuccessName) {
+            dom.packageExportSuccessName.textContent = res.fileName || '';
+          }
+          if (dom.packageExportSuccessDetail) {
+            dom.packageExportSuccessDetail.textContent =
+              '版本：v' + (res.appVersion || '') +
+              '　考试：' + (res.examName || '') +
+              '　保存位置：' + (res.path || '');
+          }
+          setPackageExportView('success');
+          toast('考试包已生成：' + (res.fileName || ''), 'success');
+          return;
+        }
+        showPackageExportFailure(res && res.error ? res.error : '导出考试包失败，请重试');
+      })
+      .catch(function () {
+        state.packageBusy = false;
+        state.packageExporting = false;
+        showPackageExportFailure('导出考试包失败，请重试');
+      });
+  }
+
+  function handlePackageAbort() {
+    if (!state.packageBusy) {
+      closePackageExportModal();
+      return;
+    }
+    if (dom.btnPackageExportAbort) {
+      dom.btnPackageExportAbort.disabled = true;
+      dom.btnPackageExportAbort.textContent = '正在取消…';
+    }
+    if (api && typeof api.cancelExamPackageExport === 'function') {
+      Promise.resolve()
+        .then(function () {
+          return api.cancelExamPackageExport();
+        })
+        .catch(function () {
+          /* 取消失败时等待结果 */
+        });
+    }
+  }
+
+  function handlePackageRetry() {
+    if (state.packageBusy || !state.packageLastPayload) {
+      return;
+    }
+    if (dom.packageExportProgressError) {
+      dom.packageExportProgressError.hidden = true;
+      dom.packageExportProgressError.textContent = '';
+    }
+    startPackageExportRequest(state.packageLastPayload);
   }
 
   /* =========================================================
