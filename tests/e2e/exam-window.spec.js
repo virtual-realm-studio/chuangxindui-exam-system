@@ -140,33 +140,115 @@ test('窗口失焦时不拦截键盘事件', async () => {
   expect(blurred).toEqual({ prevented: false });
 });
 
+// 在考试窗口创建前挂接全屏事件监听，避免只靠 isFullScreen() 轮询误判过渡完成
+async function installFullScreenProbe() {
+  await app.evaluate(({ app: electronApp }) => {
+    global.__e2eFullScreenEvents = [];
+    if (global.__e2eFullScreenProbeInstalled) {
+      return;
+    }
+    global.__e2eFullScreenProbeInstalled = true;
+    electronApp.on('browser-window-created', (_event, win) => {
+      win.on('enter-full-screen', () => {
+        global.__e2eFullScreenEvents.push({ id: win.id, type: 'enter', at: Date.now() });
+      });
+      win.on('leave-full-screen', () => {
+        global.__e2eFullScreenEvents.push({ id: win.id, type: 'leave', at: Date.now() });
+      });
+    });
+  });
+}
+
+async function readExamFullScreenState() {
+  return app.evaluate(({ BrowserWindow }) => {
+    const exam = BrowserWindow.getAllWindows().find((win) => {
+      if (win.isDestroyed()) {
+        return false;
+      }
+      const contents = win.webContents;
+      if (!contents || contents.isDestroyed()) {
+        return false;
+      }
+      const url = contents.getURL();
+      return url.startsWith('http://') || url.startsWith('https://');
+    });
+    if (!exam) {
+      return null;
+    }
+    return {
+      id: exam.id,
+      visible: exam.isVisible(),
+      fullscreen: exam.isFullScreen(),
+      maximized: exam.isMaximized(),
+      events: (global.__e2eFullScreenEvents || [])
+        .filter((entry) => entry.id === exam.id)
+        .map((entry) => entry.type)
+    };
+  });
+}
+
+// 等待窗口可见、全屏状态符合预期且全屏事件在稳定窗口内不再变化，覆盖 enter/leave 过渡期
+async function waitForExamFullScreen(expected, options = {}) {
+  const timeout = options.timeout || 15000;
+  const stableMs = options.stableMs === undefined ? 250 : options.stableMs;
+  const deadline = Date.now() + timeout;
+  let lastState = null;
+  let lastEventCount = -1;
+  let stableSince = Date.now();
+  while (Date.now() < deadline) {
+    const state = await readExamFullScreenState();
+    lastState = state;
+    if (state) {
+      if (state.events.length !== lastEventCount) {
+        lastEventCount = state.events.length;
+        stableSince = Date.now();
+      }
+      if (
+        state.visible &&
+        state.fullscreen === expected &&
+        Date.now() - stableSince >= stableMs
+      ) {
+        return state;
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error(
+    `等待考试窗口${expected ? '进入' : '退出'}全屏超时：${JSON.stringify(lastState)}`
+  );
+}
+
 test('F11 切换全屏状态', async () => {
   await openWithExam(server.url);
+  await installFullScreenProbe();
   await startExam(page, app, '本地考试');
 
-  // 先确认已进入全屏，避免在进入全屏的过渡中切换导致状态不稳定
-  await expect
-    .poll(async () => {
-      const exam = (await windowStates(app)).find((state) => state.url.startsWith('http://'));
-      return exam ? exam.fullscreen : null;
-    })
-    .toBe(true);
+  // 等待 ready-to-show 完成、窗口真正可见且进入全屏稳定后再发送 F11；
+  // 仅判断 isFullScreen() 可能在窗口尚未显示时就被构造参数误判为已完成
+  await waitForExamFullScreen(true, { stableMs: 300 });
 
-  await emitExamInput(app, { key: 'F11', code: 'F11', forceFocus: true });
-  await expect
-    .poll(async () => {
-      const exam = (await windowStates(app)).find((state) => state.url.startsWith('http://'));
-      return exam ? exam.fullscreen : null;
-    })
-    .toBe(false);
+  const pressF11 = async (expectedFullscreen, expectedEvent) => {
+    const before = await readExamFullScreenState();
+    const beforeCount = before.events.filter((type) => type === expectedEvent).length;
+    const result = await emitExamInput(app, { key: 'F11', code: 'F11', forceFocus: true });
+    expect(result).toEqual({ prevented: true });
+    const state = await waitForExamFullScreen(expectedFullscreen, {
+      // 退出全屏后还会触发 maximize，留出更长的稳定期确认不会回弹
+      stableMs: expectedFullscreen ? 250 : 450
+    });
+    // 个别平台可能对同一次切换触发多次同名事件，只要求观察到新的目标事件
+    expect(state.events.filter((type) => type === expectedEvent).length).toBeGreaterThan(beforeCount);
+    return state;
+  };
 
-  await emitExamInput(app, { key: 'F11', code: 'F11', forceFocus: true });
-  await expect
-    .poll(async () => {
-      const exam = (await windowStates(app)).find((state) => state.url.startsWith('http://'));
-      return exam ? exam.fullscreen : null;
-    })
-    .toBe(true);
+  // 退出全屏：等待 leave-full-screen 事件与状态稳定后再发下一次 F11
+  await pressF11(false, 'leave');
+  // 再次进入全屏：等待 enter-full-screen 事件完成
+  await pressF11(true, 'enter');
+
+  // 连续多次 F11：每次都在前一次过渡完成后发送，避免过渡期竞态导致状态错位
+  await pressF11(false, 'leave');
+  await pressF11(true, 'enter');
 });
 
 test('Alt+F4 被专注模式拦截，组织者应急退出需确认且退出后主界面保持隐藏', async () => {
