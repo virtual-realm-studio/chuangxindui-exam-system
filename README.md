@@ -315,6 +315,7 @@
 │  └─ scripts/publish.mjs     产物上传 R2 并清理历史版本
 ├─ .github/workflows/
 │  ├─ build-windows.yml       构建安装包与免安装版、发布 R2 与 GitHub Release
+│  ├─ build-windows-dev.yml   push main / 手动触发的 Windows 开发版构建并上传 Artifacts
 │  ├─ e2e.yml                 push / PR 自动运行 E2E 测试
 │  └─ upstream-sync.yml       fork 仓库定时同步上游
 └─ dev-app-update.yml         开发态更新配置
@@ -464,6 +465,18 @@ node worker/scripts/publish.mjs --dir dist
 | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare 账户标识 |
 
 工作流不依赖本地 `wrangler login`；R2 桶名通过 `env.R2_BUCKET` 指定。
+
+### Windows 开发版构建（build-windows-dev.yml）
+
+`build-windows-dev.yml` 在每次 `push` 到 `main` 时自动运行，也可通过 `workflow_dispatch` 手动触发：
+
+1. 检出代码，安装 Node 24 与依赖
+2. 以 `package.json` 主版本号生成日期 + 短提交号的开发版号（例如 `2.3.0-dev.20261219.e03c5fc`，日期取中国标准时间），仅写入工作区 `package.json` / `package-lock.json`，不提交、不触发新工作流
+3. 优先执行 `npm run dist:zip`，缺少该脚本时回退 `npm run dist`
+4. 校验 zip 内含 `ChuangxinExamSystem.exe` 与 `resources/app.asar`
+5. 以 `chuangxindui-exam-system-dev-<版本号>` 上传 Actions Artifacts（zip、安装包、`win-unpacked` 与 `latest*.yml`，保留 14 天）
+
+开发版产物仅用于测试，不发布到 R2 或 GitHub Release，也不修改仓库内版本号。
 
 ### E2E 测试（e2e.yml）
 

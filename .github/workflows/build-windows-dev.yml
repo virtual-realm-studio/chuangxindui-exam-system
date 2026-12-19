@@ -1,0 +1,129 @@
+name: Build Windows Dev
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dev-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-dev:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24.x
+          cache: npm
+          check-latest: true
+
+      - name: Install dependencies
+        shell: pwsh
+        run: npm ci
+
+      - name: Compute dev version
+        id: version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = (Get-Content package.json -Raw | ConvertFrom-Json).version -replace '-.*$', ''
+          $date = [TimeZoneInfo]::ConvertTimeBySystemTimeZoneId([DateTime]::UtcNow, 'China Standard Time').ToString('yyyyMMdd')
+          $sha = $env:GITHUB_SHA.Substring(0, 7)
+          $version = "$base-dev.$date.$sha"
+          if ($version -notmatch '^\d+\.\d+\.\d+-dev\.\d{8}\.[0-9a-f]{7}$') {
+            throw "生成的版本号不符合 semver 约定: $version"
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          Write-Host "开发版版本号: $version"
+
+      # 仅修改工作区文件供本次构建使用，不提交、不推送，避免触发新的工作流
+      - name: Apply dev version to package files
+        shell: pwsh
+        env:
+          DEV_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $script = Join-Path $env:RUNNER_TEMP 'apply-dev-version.js'
+          @'
+          const fs = require('fs');
+          const version = process.env.DEV_VERSION;
+          for (const file of ['package.json', 'package-lock.json']) {
+            const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+            data.version = version;
+            if (file === 'package-lock.json' && data.packages && data.packages['']) {
+              data.packages[''].version = version;
+            }
+            fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n');
+          }
+          console.log('package.json version =', require('./package.json').version);
+          '@ | Set-Content -Path $script -Encoding utf8
+          node $script
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build dev package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scripts = (Get-Content package.json -Raw | ConvertFrom-Json).scripts
+          if ($scripts.'dist:zip') {
+            Write-Host '执行 npm run dist:zip'
+            npm run dist:zip
+          } elseif ($scripts.dist) {
+            Write-Host '执行 npm run dist'
+            npm run dist
+          } else {
+            throw 'package.json 中缺少 dist:zip 与 dist 脚本'
+          }
+          $code = $LASTEXITCODE
+          if ($code -ne 0) { exit $code }
+
+      - name: Verify build outputs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = @(Get-ChildItem -Path dist -File -Filter *.zip)
+          if ($zip.Count -eq 0) { throw '未生成免安装 zip 产物' }
+          $unpackedExe = Join-Path 'dist\win-unpacked' 'ChuangxinExamSystem.exe'
+          if (-not (Test-Path $unpackedExe)) { throw "未找到可执行文件: $unpackedExe" }
+
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [System.IO.Compression.ZipFile]::OpenRead($zip[0].FullName)
+          try {
+            $entries = @($archive.Entries | ForEach-Object { $_.FullName })
+          } finally {
+            $archive.Dispose()
+          }
+          if (-not ($entries -match '(^|[/\\])ChuangxinExamSystem\.exe$')) {
+            throw "zip 中缺少 ChuangxinExamSystem.exe: $($zip[0].Name)"
+          }
+          if (-not ($entries -match '(^|[/\\])resources/app\.asar$')) {
+            throw "zip 中缺少 resources/app.asar: $($zip[0].Name)"
+          }
+
+          Write-Host "zip 产物校验通过: $($zip[0].Name)（共 $($entries.Count) 个条目）"
+          Get-ChildItem -Path dist -File | Sort-Object Name | ForEach-Object {
+            Write-Host ("{0}  {1:N2} MB" -f $_.Name, ($_.Length / 1MB))
+          }
+
+      - name: Upload dev build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: chuangxindui-exam-system-dev-${{ steps.version.outputs.version }}
+          path: |
+            dist/*.zip
+            dist/*.exe
+            dist/win-unpacked/**
+            dist/latest*.yml
+          if-no-files-found: error
+          retention-days: 14
