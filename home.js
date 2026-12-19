@@ -5077,6 +5077,9 @@
       });
     }
     dom.practiceExam.value = current;
+    if (dom.btnRunPracticeCheck) {
+      dom.btnRunPracticeCheck.disabled = state.exams.length === 0;
+    }
     var changed = state.practiceExamId !== current;
     state.practiceExamId = current;
     return changed;

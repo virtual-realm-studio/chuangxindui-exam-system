@@ -110,13 +110,37 @@ function listFilesRecursive(dir, base = '') {
   return results;
 }
 
+function listDirsRecursive(dir, base = '') {
+  const results = [];
+  let entries = [];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch (err) {
+    return results;
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory()) {
+      continue;
+    }
+    const relative = base ? `${base}/${entry.name}` : entry.name;
+    results.push(relative);
+    results.push(...listDirsRecursive(path.join(dir, entry.name), relative));
+  }
+  return results;
+}
+
 function findMarkerOnDisk(dir, marker) {
   const utf8 = Buffer.from(marker, 'utf8');
   const utf16 = Buffer.from(marker, 'utf16le');
-  const hits = [];
+  const hits = new Set();
+  for (const relative of listDirsRecursive(dir)) {
+    if (relative.toLowerCase().includes('cxd-practice')) {
+      hits.add(`path:${relative}`);
+    }
+  }
   for (const file of listFilesRecursive(dir)) {
-    if (file.relative.includes('cxd-practice')) {
-      hits.push(`path:${file.relative}`);
+    if (file.relative.toLowerCase().includes('cxd-practice')) {
+      hits.add(`path:${file.relative}`);
       continue;
     }
     let buffer;
@@ -126,10 +150,10 @@ function findMarkerOnDisk(dir, marker) {
       continue;
     }
     if (buffer.includes(utf8) || buffer.includes(utf16)) {
-      hits.push(file.relative);
+      hits.add(file.relative);
     }
   }
-  return hits;
+  return Array.from(hits);
 }
 
 function stripBounds(data) {
@@ -544,6 +568,11 @@ test.describe('练习模式 E2E', () => {
     await page.locator('#settingsSearch').fill('练习');
     await expect(page.locator('.setting-card').filter({ has: page.locator('#btnPracticeFromSettings') })).toBeVisible();
     await page.locator('#settingsSearch').fill('');
+    // 设置页卡片按钮打开同一个彩排弹窗
+    await page.click('#btnPracticeFromSettings');
+    await expect(page.locator('#practiceModal')).toBeVisible();
+    await page.click('#btnPracticeClose');
+    await expect(page.locator('#practiceModal')).toBeHidden();
     await page.click('#btnBack');
     await expect(page.locator('#viewHome')).toBeVisible();
 
@@ -770,6 +799,22 @@ test.describe('练习模式 E2E', () => {
     expect(endDialog.detail).toContain('临时页面数据');
     expect(endDialog.buttons).toEqual(['结束彩排', '继续彩排']);
     expect(readAudit().some((entry) => entry.event === 'practice-end')).toBe(false);
+
+    // 托盘「结束彩排」取消后恢复置顶巡检并继续彩排
+    await pushMessageResponses(app, [1]);
+    await app.evaluate(() => global.__examE2E.practiceExitFromTray());
+    await expect
+      .poll(async () => (await getDialogs(app)).filter((dialog) => dialog.title === '结束设备彩排').length)
+      .toBe(2);
+    expect(await practiceWindows()).toHaveLength(1);
+    if (process.platform === 'win32') {
+      await expect
+        .poll(async () => {
+          const list = await practiceWindows();
+          return list.length ? list[0].alwaysOnTop : false;
+        })
+        .toBe(true);
+    }
 
     const confirmedEnd = await endPracticeConfirm(true);
     expect(confirmedEnd).toEqual({ prevented: true });
@@ -1060,6 +1105,50 @@ test.describe('练习模式 E2E', () => {
     expect(readRuntimeLog()).toContain('practice-recover');
   });
 
+  test('练习中正常退出应用：同步落盘 interrupted 与 practice-end，重启不提示恢复', async () => {
+    await openApp({
+      seed: {
+        autoBackup: false,
+        exams: [
+          { id: 'exam-quit', name: '退出彩排考试', url: server.url, icon: '', createdAt: 100 }
+        ]
+      }
+    });
+    await page.waitForTimeout(500);
+    const dataBefore = JSON.stringify(stripBounds(readData(dataDir)));
+    await openPracticeModal();
+    await runPracticeCheck('exam-quit');
+    const practicePage = await startPracticeFromModal({ confirm: true });
+    await expect(practicePage.locator('#app')).toContainText('彩排页面已加载');
+    await expect.poll(() => Boolean(readPractice() && readPractice().inProgress)).toBe(true);
+
+    await closeApp(app);
+    app = null;
+    page = null;
+
+    const recordAfterQuit = readPractice();
+    expect(recordAfterQuit.inProgress).toBe(false);
+    expect(recordAfterQuit.status).toBe('interrupted');
+    expect(recordAfterQuit.endedAt).toBeGreaterThan(0);
+    const endLog = readAudit()
+      .filter((entry) => entry.event === 'practice-end')
+      .pop();
+    expect(endLog).toBeTruthy();
+    expect(endLog.detail.reason).toBe('app-quit');
+    expect(fs.existsSync(sessionPath(dataDir))).toBe(false);
+
+    const relaunched = await restartWithRetry({ dataDir });
+    app = relaunched.app;
+    page = relaunched.page;
+    await page.waitForTimeout(400);
+    await expect(page.locator('.toast').filter({ hasText: '上次设备彩排未正常结束' })).toHaveCount(0);
+    const audit = readAudit();
+    expect(audit.some((entry) => entry.event === 'practice-recover')).toBe(false);
+    expect(audit.some((entry) => entry.event === 'session-reopen')).toBe(false);
+    expect(fs.existsSync(sessionPath(dataDir))).toBe(false);
+    expect(JSON.stringify(stripBounds(readData(dataDir)))).toBe(dataBefore);
+  });
+
   test('预置正式壳会话不被练习修改或清理，重启不因练习触发重开', async () => {
     await openApp({
       seed: {
@@ -1262,6 +1351,146 @@ test.describe('练习模式 E2E', () => {
     expect(endLog.detail.reason).toBe('page-crash');
     expect(endLog.detail.pageLoadOk).toBe(false);
     expect(readPractice().status).toBe('failed');
+  });
+
+  test('策略继承与单场覆盖、设置页入口、数据不变与更新/方案导入阻断', async () => {
+    await openApp({
+      seed: {
+        autoBackup: false,
+        exitExamAction: 'home',
+        patrolEnabled: false,
+        keyboardLockEnabled: false,
+        exams: [
+          {
+            id: 'exam-policy-inherit',
+            name: '策略继承考试',
+            url: server.url,
+            icon: '',
+            createdAt: 100
+          },
+          {
+            id: 'exam-policy-override',
+            name: '策略覆盖考试',
+            url: server.url,
+            icon: '',
+            createdAt: 200,
+            patrolEnabled: true,
+            keyboardLockEnabled: true
+          }
+        ]
+      }
+    });
+    await page.waitForTimeout(500);
+    await page.click('#btnSettings');
+    await expect(page.locator('#viewSettings')).toBeVisible();
+    await expect.poll(() => readData(dataDir).lastView).toBe('settings');
+    const dataBefore = JSON.stringify(stripBounds(readData(dataDir)));
+
+    // 从设置页卡片进入：继承全局关闭策略
+    await page.click('#btnPracticeFromSettings');
+    await expect(page.locator('#practiceModal')).toBeVisible();
+    await runPracticeCheck('exam-policy-inherit');
+    const inheritPage = await startPracticeFromModal({ confirm: true });
+    await expect(inheritPage.locator('#app')).toHaveText('彩排页面已加载');
+    const inheritDialog = (await getDialogs(app)).filter((dialog) => dialog.title === '开始设备彩排').pop();
+    expect(inheritDialog).toBeTruthy();
+    expect(inheritDialog.detail).toContain('全屏置顶巡检「已关闭（本次不演练）」');
+    expect(inheritDialog.detail).toContain('键盘锁定「已关闭（本次不演练）」');
+    expect(inheritDialog.detail).toContain('当前防作弊策略有项目已关闭');
+    if (process.platform === 'win32') {
+      await expect
+        .poll(async () => {
+          const list = await practiceWindows();
+          return list.length ? list[0].alwaysOnTop : null;
+        })
+        .toBe(false);
+    }
+    const ctrlAInherit = await emitExamInput(app, {
+      key: 'a',
+      code: 'KeyA',
+      control: true,
+      forceFocus: true
+    });
+    expect(ctrlAInherit).toEqual({ prevented: false });
+    expect(readPractice().policy).toEqual({ patrolEnabled: false, keyboardLockEnabled: false });
+    const inheritStart = readAudit()
+      .filter((entry) => entry.event === 'practice-start')
+      .pop();
+    expect(inheritStart.detail).toMatchObject({
+      examId: 'exam-policy-inherit',
+      patrolEnabled: false,
+      keyboardLockEnabled: false
+    });
+    await endPracticeConfirm(true);
+    await expect.poll(async () => (await practiceWindows()).length).toBe(0);
+    await expect(page.locator('#practiceSummaryModal')).toBeVisible({ timeout: 20000 });
+    await expect(page.locator('#practiceSummaryTitle')).toHaveText('设备彩排完成');
+    const inheritSummary = await page.locator('#practiceSummaryModal').innerText();
+    expect(inheritSummary).toContain('全屏置顶巡检「当前设置已关闭」');
+    expect(inheritSummary).toContain('键盘锁定「当前设置已关闭」');
+    expect(inheritSummary).toContain('当前有防作弊策略处于关闭状态');
+    await page.click('#btnPracticeSummaryDone');
+    expect(JSON.stringify(stripBounds(readData(dataDir)))).toBe(dataBefore);
+
+    // 主界面入口：单场覆盖开启；更新进行中阻断开始彩排
+    await openPracticeModal();
+    await runPracticeCheck('exam-policy-override');
+    await app.evaluate(() => global.__examE2E.setUpdateFlowActive(true));
+    const updateBusy = await page.evaluate(
+      (id) => window.homeAPI.startPractice(id),
+      'exam-policy-override'
+    );
+    expect(updateBusy).toEqual({ ok: false, error: '正在更新，暂时无法开始设备彩排' });
+    await app.evaluate(() => global.__examE2E.setUpdateFlowActive(false));
+    const overridePage = await startPracticeFromModal({ confirm: true });
+    await expect(overridePage.locator('#app')).toHaveText('彩排页面已加载');
+    const overrideDialog = (await getDialogs(app)).filter((dialog) => dialog.title === '开始设备彩排').pop();
+    expect(overrideDialog.detail).toContain('全屏置顶巡检「已启用」');
+    expect(overrideDialog.detail).toContain('键盘锁定「已启用」');
+    expect(overrideDialog.detail).not.toContain('当前防作弊策略有项目已关闭');
+    if (process.platform === 'win32') {
+      await expect
+        .poll(async () => {
+          const list = await practiceWindows();
+          return list.length ? list[0].alwaysOnTop : null;
+        })
+        .toBe(true);
+    }
+    const ctrlAOverride = await emitExamInput(app, {
+      key: 'a',
+      code: 'KeyA',
+      control: true,
+      forceFocus: true
+    });
+    expect(ctrlAOverride).toEqual({ prevented: true });
+    expect(readPractice().policy).toEqual({ patrolEnabled: true, keyboardLockEnabled: true });
+    const importBlocked = await page.evaluate(() => window.homeAPI.importProfile());
+    expect(importBlocked).toMatchObject({
+      ok: false,
+      blocked: true,
+      error: '彩排进行中，无法导入配置方案'
+    });
+    const overrideStart = readAudit()
+      .filter((entry) => entry.event === 'practice-start')
+      .pop();
+    expect(overrideStart.detail).toMatchObject({
+      examId: 'exam-policy-override',
+      patrolEnabled: true,
+      keyboardLockEnabled: true
+    });
+    await endPracticeConfirm(true);
+    await expect.poll(async () => (await practiceWindows()).length).toBe(0);
+    await expect(page.locator('#practiceSummaryModal')).toBeVisible({ timeout: 20000 });
+    await expect(page.locator('#practiceSummaryTitle')).toHaveText('设备彩排完成');
+    const overrideSummary = await page.locator('#practiceSummaryModal').innerText();
+    expect(overrideSummary).toContain('全屏置顶巡检「已演练」');
+    expect(overrideSummary).toContain('键盘锁定「已演练」');
+    expect(overrideSummary).not.toContain('当前有防作弊策略处于关闭状态');
+    await page.click('#btnPracticeSummaryDone');
+    expect(JSON.stringify(stripBounds(readData(dataDir)))).toBe(dataBefore);
+    const audit = readAudit();
+    expect(audit.some((entry) => entry.event === 'security-global-change')).toBe(false);
+    expect(audit.some((entry) => entry.event === 'security-exam-change')).toBe(false);
   });
 
   test('并发与阻断：正式考试与彩排互斥、第二实例、导出与更新阻断', async () => {

@@ -939,9 +939,12 @@ function createExamWindow(exam, options) {
       }
     }
 
-    // 考试窗口 alwaysOnTop 会盖住原生对话框，先暂停巡检
+    // 考试窗口 alwaysOnTop 会盖住原生对话框，先暂停巡检；练习态同时暂停副屏遮挡
     examLoadFailureActive = true;
     stopTopmostGuard(win);
+    if (practiceMode) {
+      closeOverlays();
+    }
     try {
       win.setAlwaysOnTop(false);
     } catch (err) {
@@ -1025,6 +1028,9 @@ function createExamWindow(exam, options) {
             examLoadFailureActive = false;
             if (win.isFullScreen()) {
               startTopmostGuard(win);
+              if (practiceMode) {
+                syncSecondaryOverlays();
+              }
             }
           }).catch((err) => {
             console.warn('[exam-window] 重试加载失败:', err && err.message);

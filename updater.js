@@ -943,9 +943,16 @@ function scheduleUpdateCheck(options) {
     }
 
     const merged = { ...(options || {}), autoCheckMode: mode };
-    runCheck(merged).catch((err) => {
-      console.warn('[updater] 检查更新出现未预期异常：', errorMessage(err));
-    });
+    runCheck(merged)
+      .then((result) => {
+        // 考试或彩排期间跳过自动检查后放开标记，结束返回主界面时可重新调度
+        if (result && result.status === 'blocked') {
+          scheduled = false;
+        }
+      })
+      .catch((err) => {
+        console.warn('[updater] 检查更新出现未预期异常：', errorMessage(err));
+      });
   }, CHECK_DELAY_MS);
 }
 
