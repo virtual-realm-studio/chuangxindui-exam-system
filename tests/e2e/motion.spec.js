@@ -652,6 +652,36 @@ test.describe('主界面与设置页动效', () => {
     expect(state).toEqual({ enterCount: 0, animCount: 0, minOpacity: 1 });
   });
 
+  test.fixme('拖拽排序后切换收藏应保留拖拽顺序并与已保存状态一致（已知缺陷，待修复后启用）', async () => {
+    const readUiIds = () =>
+      page.evaluate(() => Array.from(document.querySelectorAll('.exam-card')).map((card) => card.dataset.id));
+    const readStoreIds = () =>
+      page.evaluate(async () => {
+        const state = await window.homeAPI.getState();
+        return state.exams.map((exam) => exam.id);
+      });
+
+    // 把考试 01 拖到考试 06 之前，持久化自定义顺序
+    await page.evaluate(() => {
+      const cards = Array.from(document.querySelectorAll('.exam-card:not(.is-builtin)'));
+      const from = cards.find((card) => card.dataset.id === 'motion-exam-1');
+      const to = cards.find((card) => card.dataset.id === 'motion-exam-6');
+      const dataTransfer = new DataTransfer();
+      from.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer }));
+      to.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer }));
+      to.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }));
+      from.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer }));
+    });
+    await expect
+      .poll(() => (readData(dataDir).examOrder || []).join(','))
+      .toBe('motion-exam-2,motion-exam-1,motion-exam-6,motion-exam-5,motion-exam-4,motion-exam-3');
+
+    // 再收藏考试 03：应基于当前拖拽顺序置顶，界面顺序需与已保存状态一致
+    await page.locator('.exam-card[data-id="motion-exam-3"] [data-action="favorite"]').click();
+    await expect(page.locator('.toast').last()).toContainText('已收藏并置顶');
+    await expect.poll(async () => (await readUiIds()).join(',')).toBe((await readStoreIds()).join(','));
+  });
+
   test('刷新类操作不重播卡片入场动画', async () => {
     // 1. 删除
     await page.evaluate(() => {
