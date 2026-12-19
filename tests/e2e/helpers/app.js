@@ -329,6 +329,22 @@ function examCard(page, name) {
   return page.locator('.exam-card').filter({ hasText: name }).first();
 }
 
+// 等待页面完成下一轮绘制，避免新建考试弹窗的延迟聚焦/全选回调抢走紧接的输入焦点
+async function waitForAnimationFrames(page, frames = 2) {
+  await page.evaluate((count) => new Promise((resolve) => {
+    let remaining = Math.max(1, Number(count) || 1);
+    const step = () => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        resolve();
+      } else {
+        window.requestAnimationFrame(step);
+      }
+    };
+    window.requestAnimationFrame(step);
+  }), frames);
+}
+
 module.exports = {
   ROOT,
   createTempDataDir,
@@ -349,5 +365,6 @@ module.exports = {
   startExam,
   startLocalServer,
   getClosedPortUrl,
-  examCard
+  examCard,
+  waitForAnimationFrames
 };

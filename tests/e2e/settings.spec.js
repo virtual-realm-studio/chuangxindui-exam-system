@@ -17,7 +17,8 @@ const {
   pushMessageResponses,
   getDialogs,
   startLocalServer,
-  emitExamInput
+  emitExamInput,
+  waitForAnimationFrames
 } = require('./helpers/app');
 
 let app;
@@ -621,6 +622,7 @@ test('设置页支持搜索过滤', async () => {
 test('主界面支持按名称与地址搜索考试', async () => {
   const createExam = async (name, url) => {
     await page.click('#btnCreateExam');
+    await waitForAnimationFrames(page);
     await page.fill('#fieldName', name);
     await page.fill('#fieldUrl', url);
     await page.click('#btnFormSubmit');

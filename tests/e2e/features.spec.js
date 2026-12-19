@@ -19,7 +19,8 @@ const {
   emergencyExitExam,
   startExam,
   startLocalServer,
-  getClosedPortUrl
+  getClosedPortUrl,
+  waitForAnimationFrames
 } = require('./helpers/app');
 
 let app;
@@ -342,6 +343,7 @@ test('分组、标签、收藏置顶与筛选', async () => {
 
   const createExam = async (name, url, group, tags, notes, favorite) => {
     await page.click('#btnCreateExam');
+    await waitForAnimationFrames(page);
     await page.fill('#fieldName', name);
     await page.fill('#fieldUrl', url);
     await page.fill('#fieldGroup', group);
@@ -478,6 +480,7 @@ test('网址连通性检测区分可访问与连接被拒绝', async () => {
   await openApp();
 
   await page.click('#btnCreateExam');
+  await waitForAnimationFrames(page);
   await page.fill('#fieldName', '连通性考试');
   await page.fill('#fieldUrl', closedUrl);
   await page.click('#btnCheckUrl');
@@ -589,6 +592,7 @@ test('查看操作日志并导出诊断信息', async () => {
   await openApp();
 
   await page.click('#btnCreateExam');
+  await waitForAnimationFrames(page);
   await page.fill('#fieldName', '日志考试');
   await page.fill('#fieldUrl', 'https://log.example.com/');
   await page.click('#btnFormSubmit');

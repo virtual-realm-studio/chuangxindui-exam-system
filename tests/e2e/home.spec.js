@@ -10,7 +10,8 @@ const {
   closeApp,
   closeHomeWindow,
   getDialogs,
-  windowStates
+  windowStates,
+  waitForAnimationFrames
 } = require('./helpers/app');
 
 let app;
@@ -26,6 +27,7 @@ async function relaunch() {
 
 async function createExam(name, url) {
   await page.click('#btnCreateExam');
+  await waitForAnimationFrames(page);
   await page.fill('#fieldName', name);
   await page.fill('#fieldUrl', url);
   await page.click('#btnFormSubmit');
@@ -58,6 +60,7 @@ test('主界面启动展示内置考试与空状态', async () => {
 
 test('新建考试校验字段并成功创建', async () => {
   await page.click('#btnCreateExam');
+  await waitForAnimationFrames(page);
   await expect(page.locator('#formModal')).toBeVisible();
 
   await page.click('#btnFormSubmit');
