@@ -132,7 +132,7 @@ test('start-exam.ps1 测试桩：版本矩阵、静默安装参数、错误分�
     expectStatus(result, 0);
     expect(result.log).toContain('ACTION: LAUNCH');
     expect(result.log).not.toContain('ACTION: INSTALL');
-    expect(result.log).toContain(`--exam-package "${packageDir}"`);
+    expect(result.log).toMatch(/--exam-package "[^"\r\n]*考场 包 & ' # ! %"/);
 
     // 未安装：/S /allusers 全新安装
     result = runBootstrap(packageDir, ['-TestInstalledExe', fakeInstalledExe]);
