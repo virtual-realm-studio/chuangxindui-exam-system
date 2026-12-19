@@ -66,7 +66,7 @@ jobs:
             }
             fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n');
           }
-          console.log('package.json version =', require('./package.json').version);
+          console.log('package.json version =', JSON.parse(fs.readFileSync('package.json', 'utf8')).version);
           '@ | Set-Content -Path $script -Encoding utf8
           node $script
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
