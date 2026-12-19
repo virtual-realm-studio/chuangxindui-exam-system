@@ -362,7 +362,7 @@ test('考试窗口无法打开开发者工具', async () => {
 test('网页加载失败时弹出重试对话框并退出考试', async () => {
   await openWithExam('http://127.0.0.1:1/');
 
-  await pushMessageResponses(app, [0, 1]);
+  await pushMessageResponses(app, [0, 2]);
   const newWindow = app.waitForEvent('window', {
     predicate: (win) => !win.url().startsWith('file://'),
     timeout: 20 * 1000

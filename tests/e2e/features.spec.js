@@ -570,7 +570,7 @@ test('加载失败提示包含排查建议并记录日志', async () => {
     }
   });
 
-  await pushMessageResponses(app, [1]);
+  await pushMessageResponses(app, [2]);
   await page.locator('[aria-label="进入考试 无法加载考试"]').dispatchEvent('click');
   await expect
     .poll(async () => (await getDialogs(app)).some((dialog) => dialog.message === '网页加载失败'), {

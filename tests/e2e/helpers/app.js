@@ -64,6 +64,9 @@ async function launchApp(options = {}) {
 
   // 尽早接管原生对话框，避免冷启动错误提示先于测试桩弹出而阻塞
   await stubDialogs(app);
+  if (Array.isArray(options.messageResponses) && options.messageResponses.length) {
+    await pushMessageResponses(app, options.messageResponses);
+  }
 
   let page = await app.firstWindow();
   // 冷启动自动重开考试时主界面保持隐藏，firstWindow 可能先返回考试窗口，这里显式定位主界面
@@ -93,6 +96,28 @@ async function launchApp(options = {}) {
 async function closeApp(app) {
   if (!app) {
     return;
+  }
+  // 优先走应用自身的正常退出路径（before-quit 会把 run-state 标记为 cleanExit），
+  // 避免测试环境把正常关闭误判为异常退出。
+  try {
+    const child = app.process();
+    const exited = new Promise((resolve) => {
+      if (!child || child.exitCode !== null) {
+        resolve();
+        return;
+      }
+      child.once('exit', resolve);
+      setTimeout(resolve, 4000);
+    });
+    await Promise.race([
+      app.evaluate(({ app: electronApp }) => {
+        electronApp.quit();
+      }).catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, 1500))
+    ]);
+    await exited;
+  } catch (err) {
+    // 应用已退出时忽略
   }
   let timer = null;
   try {

@@ -112,6 +112,12 @@
     packageExporting: false,
     packageCloseAfterCancel: false,
     packageLastPayload: null,
+    diagnosticBusy: false,
+    diagnosticTrigger: 'settings',
+    diagnosticCategory: '',
+    diagnosticCloseAfterCancel: false,
+    diagnosticScreenshot: false,
+    diagnosticNotice: null,
     runtimeLogs: [],
     runtimeLogCategory: '',
     runtimeLogLoading: false,
@@ -187,6 +193,11 @@
     subscribeThemeAppearance();
     subscribeRefreshState();
     subscribeExamPackageProgress();
+    subscribeDiagnosticBundleProgress();
+    subscribeOpenDiagnosticBundle();
+    subscribeDiagnosticNotice();
+    subscribeClearDiagnosticNotice();
+    setDiagnosticModalVisible(false);
     refreshState();
   }
 
@@ -328,6 +339,38 @@
       'btnResetSettings',
       'btnOpenAuditLogs',
       'btnExportDiagnostics',
+      'btnGenerateDiagnosticBundle',
+      'diagnosticNotice',
+      'diagnosticNoticeTitle',
+      'diagnosticNoticeDetail',
+      'btnDiagnosticNoticeGenerate',
+      'btnDiagnosticNoticeIgnore',
+      'diagnosticBundleModal',
+      'diagnosticBundleTitle',
+      'diagnosticBundleFormView',
+      'diagnosticRiskView',
+      'diagnosticBundleProgressView',
+      'diagnosticBundleSuccessView',
+      'diagnosticBundleFailureView',
+      'includeScreenshot',
+      'diagnosticScreenshotRisk',
+      'diagnosticFormError',
+      'btnDiagnosticCancel',
+      'btnDiagnosticSubmit',
+      'btnDiagnosticRiskCancel',
+      'btnDiagnosticRiskConfirm',
+      'diagnosticStage',
+      'diagnosticProgress',
+      'diagnosticBar',
+      'diagnosticDetail',
+      'btnDiagnosticAbort',
+      'diagnosticSuccessName',
+      'diagnosticSuccessDetail',
+      'diagnosticSuccessWarning',
+      'btnDiagnosticSuccessClose',
+      'diagnosticFailureMessage',
+      'btnDiagnosticFailureClose',
+      'btnDiagnosticFailureRetry',
       'backupModal',
       'backupList',
       'backupEmpty',
@@ -521,6 +564,78 @@
       }
     } catch (err) {
       /* 考试包进度订阅失败不影响主界面使用 */
+    }
+  }
+
+  function subscribeDiagnosticBundleProgress() {
+    if (!api || typeof api.onDiagnosticBundleProgress !== 'function') {
+      return;
+    }
+    try {
+      var unsubscribe = api.onDiagnosticBundleProgress(function (payload) {
+        handleDiagnosticProgress(payload);
+      });
+      if (typeof unsubscribe === 'function') {
+        window.addEventListener('beforeunload', unsubscribe, { once: true });
+      }
+    } catch (err) {
+      /* 诊断包进度订阅失败不影响主界面使用 */
+    }
+  }
+
+  function subscribeOpenDiagnosticBundle() {
+    if (!api || typeof api.onOpenDiagnosticBundle !== 'function') {
+      return;
+    }
+    try {
+      var unsubscribe = api.onOpenDiagnosticBundle(function (payload) {
+        if (state.diagnosticBusy) {
+          return;
+        }
+        if (dom.diagnosticBundleModal && !dom.diagnosticBundleModal.hidden) {
+          return;
+        }
+        var trigger = payload && typeof payload.trigger === 'string' ? payload.trigger : 'settings';
+        var category = payload && typeof payload.category === 'string' ? payload.category : '';
+        openDiagnosticBundleModal(trigger, category);
+      });
+      if (typeof unsubscribe === 'function') {
+        window.addEventListener('beforeunload', unsubscribe, { once: true });
+      }
+    } catch (err) {
+      /* 打开诊断包订阅失败不影响主界面使用 */
+    }
+  }
+
+  function subscribeDiagnosticNotice() {
+    if (!api || typeof api.onDiagnosticNotice !== 'function') {
+      return;
+    }
+    try {
+      var unsubscribe = api.onDiagnosticNotice(function (payload) {
+        showDiagnosticNotice(payload);
+      });
+      if (typeof unsubscribe === 'function') {
+        window.addEventListener('beforeunload', unsubscribe, { once: true });
+      }
+    } catch (err) {
+      /* 崩溃提示订阅失败不影响主界面使用 */
+    }
+  }
+
+  function subscribeClearDiagnosticNotice() {
+    if (!api || typeof api.onClearDiagnosticNotice !== 'function') {
+      return;
+    }
+    try {
+      var unsubscribe = api.onClearDiagnosticNotice(function () {
+        hideDiagnosticNotice();
+      });
+      if (typeof unsubscribe === 'function') {
+        window.addEventListener('beforeunload', unsubscribe, { once: true });
+      }
+    } catch (err) {
+      /* 清理提示订阅失败不影响主界面使用 */
     }
   }
 
@@ -1202,6 +1317,7 @@
       dom.btnOpenAuditLogs,
       dom.btnOpenRuntimeLogs,
       dom.btnExportDiagnostics,
+      dom.btnGenerateDiagnosticBundle,
       dom.btnAbout,
       dom.btnCheckUpdate
     ].forEach(function (btn) {
@@ -2754,7 +2870,10 @@
     'security-exam-change': '修改单场防作弊策略',
     'update-check': '检测更新',
     'update-auto-install-on-quit': '退出时自动安装更新',
-    'diagnostics-export': '导出诊断信息'
+    'diagnostics-export': '导出诊断信息',
+    'diagnostic-bundle-export': '生成诊断包',
+    'home-crash': '主界面异常退出',
+    'app-abnormal-exit': '上次运行异常退出'
   };
 
   function auditEventLabel(event) {
@@ -3913,6 +4032,62 @@
     if (dom.btnExportDiagnostics) {
       dom.btnExportDiagnostics.addEventListener('click', handleExportDiagnostics);
     }
+    if (dom.btnGenerateDiagnosticBundle) {
+      dom.btnGenerateDiagnosticBundle.addEventListener('click', handleOpenDiagnosticBundleEntry);
+    }
+    if (dom.btnDiagnosticNoticeGenerate) {
+      dom.btnDiagnosticNoticeGenerate.addEventListener('click', function () {
+        if (state.diagnosticBusy) {
+          toast('已有诊断包任务正在进行，请稍候', 'info');
+          return;
+        }
+        var trigger = state.diagnosticNotice && state.diagnosticNotice.trigger
+          ? state.diagnosticNotice.trigger
+          : 'settings';
+        hideDiagnosticNotice();
+        openDiagnosticBundleModal(trigger, '');
+      });
+    }
+    if (dom.btnDiagnosticNoticeIgnore) {
+      dom.btnDiagnosticNoticeIgnore.addEventListener('click', hideDiagnosticNotice);
+    }
+    if (dom.diagnosticBundleModal) {
+      dom.diagnosticBundleModal.addEventListener('click', function (event) {
+        var closer = closestElement(event.target, '[data-close]');
+        if (closer && closer.dataset.close === 'diagnostic-bundle') {
+          closeDiagnosticBundleModal();
+        }
+      });
+    }
+    if (dom.btnDiagnosticCancel) {
+      dom.btnDiagnosticCancel.addEventListener('click', closeDiagnosticBundleModal);
+    }
+    if (dom.btnDiagnosticSubmit) {
+      dom.btnDiagnosticSubmit.addEventListener('click', handleDiagnosticSubmit);
+    }
+    if (dom.includeScreenshot) {
+      dom.includeScreenshot.addEventListener('change', syncDiagnosticScreenshotState);
+    }
+    if (dom.btnDiagnosticRiskCancel) {
+      dom.btnDiagnosticRiskCancel.addEventListener('click', cancelDiagnosticRiskConfirm);
+    }
+    if (dom.btnDiagnosticRiskConfirm) {
+      dom.btnDiagnosticRiskConfirm.addEventListener('click', function () {
+        startDiagnosticGeneration(true);
+      });
+    }
+    if (dom.btnDiagnosticAbort) {
+      dom.btnDiagnosticAbort.addEventListener('click', handleDiagnosticAbort);
+    }
+    if (dom.btnDiagnosticSuccessClose) {
+      dom.btnDiagnosticSuccessClose.addEventListener('click', closeDiagnosticBundleModal);
+    }
+    if (dom.btnDiagnosticFailureClose) {
+      dom.btnDiagnosticFailureClose.addEventListener('click', closeDiagnosticBundleModal);
+    }
+    if (dom.btnDiagnosticFailureRetry) {
+      dom.btnDiagnosticFailureRetry.addEventListener('click', handleDiagnosticFailureRetry);
+    }
     if (dom.btnSecurityCancel) {
       dom.btnSecurityCancel.addEventListener('click', function () {
         closeSecurityModal(false);
@@ -4217,6 +4392,8 @@
         closeBackupModal();
       } else if (layer === dom.packageExportModal) {
         closePackageExportModal();
+      } else if (layer === dom.diagnosticBundleModal) {
+        handleDiagnosticEscape();
       } else {
         closeResetModal();
       }
@@ -4274,6 +4451,9 @@
     }
     if (dom.packageExportModal && !dom.packageExportModal.hidden) {
       return dom.packageExportModal;
+    }
+    if (dom.diagnosticBundleModal && !dom.diagnosticBundleModal.hidden) {
+      return dom.diagnosticBundleModal;
     }
     if (dom.resetModal && !dom.resetModal.hidden) {
       return dom.resetModal;
@@ -5809,6 +5989,404 @@
       dom.packageExportProgressError.textContent = '';
     }
     startPackageExportRequest(state.packageLastPayload);
+  }
+
+  /* =========================================================
+     诊断包 / 一键反馈
+     ========================================================= */
+
+  function setDiagnosticModalVisible(visible) {
+    if (api && typeof api.setDiagnosticModalVisible === 'function') {
+      Promise.resolve()
+        .then(function () {
+          return api.setDiagnosticModalVisible(Boolean(visible));
+        })
+        .catch(function () {
+          /* 状态同步失败不影响界面 */
+        });
+    }
+  }
+
+  function setDiagnosticView(view) {
+    if (dom.diagnosticBundleFormView) {
+      dom.diagnosticBundleFormView.hidden = view !== 'form';
+    }
+    if (dom.diagnosticRiskView) {
+      dom.diagnosticRiskView.hidden = view !== 'risk';
+    }
+    if (dom.diagnosticBundleProgressView) {
+      dom.diagnosticBundleProgressView.hidden = view !== 'progress';
+    }
+    if (dom.diagnosticBundleSuccessView) {
+      dom.diagnosticBundleSuccessView.hidden = view !== 'success';
+    }
+    if (dom.diagnosticBundleFailureView) {
+      dom.diagnosticBundleFailureView.hidden = view !== 'failure';
+    }
+    if (dom.diagnosticBundleTitle) {
+      dom.diagnosticBundleTitle.textContent = view === 'risk' ? '截图风险确认' : '生成诊断包';
+    }
+  }
+
+  function syncDiagnosticScreenshotState() {
+    var checked = Boolean(dom.includeScreenshot && dom.includeScreenshot.checked);
+    state.diagnosticScreenshot = checked;
+    if (dom.diagnosticScreenshotRisk) {
+      dom.diagnosticScreenshotRisk.classList.toggle('is-active', checked);
+      if (checked) {
+        dom.diagnosticScreenshotRisk.setAttribute('role', 'alert');
+      } else {
+        dom.diagnosticScreenshotRisk.removeAttribute('role');
+      }
+    }
+    if (dom.btnDiagnosticSubmit) {
+      dom.btnDiagnosticSubmit.textContent = checked ? '生成诊断包（含截图）' : '生成诊断包';
+    }
+  }
+
+  function resetDiagnosticForm(clearTrigger) {
+    state.diagnosticBusy = false;
+    state.diagnosticCloseAfterCancel = false;
+    state.diagnosticScreenshot = false;
+    if (dom.includeScreenshot) {
+      dom.includeScreenshot.checked = false;
+    }
+    syncDiagnosticScreenshotState();
+    if (dom.diagnosticFormError) {
+      dom.diagnosticFormError.hidden = true;
+      dom.diagnosticFormError.textContent = '';
+    }
+    if (dom.btnDiagnosticAbort) {
+      dom.btnDiagnosticAbort.disabled = false;
+      dom.btnDiagnosticAbort.textContent = '取消生成';
+    }
+    if (clearTrigger) {
+      state.diagnosticTrigger = 'settings';
+      state.diagnosticCategory = '';
+    }
+  }
+
+  function openDiagnosticBundleModal(trigger, category) {
+    if (!dom.diagnosticBundleModal) {
+      return;
+    }
+    if (state.diagnosticBusy) {
+      toast('已有诊断包任务正在进行，请稍候', 'info');
+      return;
+    }
+    state.diagnosticTrigger = typeof trigger === 'string' && trigger ? trigger : 'settings';
+    state.diagnosticCategory = typeof category === 'string' ? category : '';
+    resetDiagnosticForm(false);
+    setDiagnosticView('form');
+    showModal(dom.diagnosticBundleModal, dom.includeScreenshot || dom.btnDiagnosticCancel);
+    setDiagnosticModalVisible(true);
+  }
+
+  function hideDiagnosticModalNow() {
+    if (!dom.diagnosticBundleModal) {
+      return;
+    }
+    setDiagnosticModalVisible(false);
+    hideModal(dom.diagnosticBundleModal);
+  }
+
+  function closeDiagnosticBundleModal() {
+    if (!dom.diagnosticBundleModal || dom.diagnosticBundleModal.hidden) {
+      return;
+    }
+    if (state.diagnosticBusy) {
+      state.diagnosticCloseAfterCancel = true;
+      if (dom.btnDiagnosticAbort) {
+        dom.btnDiagnosticAbort.disabled = true;
+        dom.btnDiagnosticAbort.textContent = '正在取消…';
+      }
+      if (api && typeof api.cancelDiagnosticBundle === 'function') {
+        Promise.resolve()
+          .then(function () {
+            return api.cancelDiagnosticBundle();
+          })
+          .catch(function () {
+            /* 取消失败时等待生成结果 */
+          });
+      }
+      return;
+    }
+    hideDiagnosticModalNow();
+  }
+
+  function handleDiagnosticEscape() {
+    if (dom.diagnosticRiskView && !dom.diagnosticRiskView.hidden) {
+      cancelDiagnosticRiskConfirm();
+      return;
+    }
+    closeDiagnosticBundleModal();
+  }
+
+  function handleOpenDiagnosticBundleEntry() {
+    if (state.diagnosticBusy || (dom.diagnosticBundleModal && !dom.diagnosticBundleModal.hidden)) {
+      toast('已有诊断包任务正在进行，请稍候', 'info');
+      return;
+    }
+    openDiagnosticBundleModal('settings', '');
+  }
+
+  function handleDiagnosticSubmit() {
+    if (state.diagnosticBusy) {
+      return;
+    }
+    if (dom.diagnosticFormError) {
+      dom.diagnosticFormError.hidden = true;
+      dom.diagnosticFormError.textContent = '';
+    }
+    if (dom.includeScreenshot && dom.includeScreenshot.checked) {
+      setDiagnosticView('risk');
+      if (dom.btnDiagnosticRiskCancel) {
+        dom.btnDiagnosticRiskCancel.focus();
+      }
+      return;
+    }
+    startDiagnosticGeneration(false);
+  }
+
+  function cancelDiagnosticRiskConfirm() {
+    if (state.diagnosticBusy) {
+      return;
+    }
+    if (dom.includeScreenshot) {
+      dom.includeScreenshot.checked = false;
+    }
+    syncDiagnosticScreenshotState();
+    setDiagnosticView('form');
+    if (dom.includeScreenshot) {
+      dom.includeScreenshot.focus();
+    }
+  }
+
+  function handleDiagnosticProgress(payload) {
+    if (!payload || typeof payload !== 'object') {
+      return;
+    }
+    var message = typeof payload.message === 'string' && payload.message ? payload.message : '正在生成…';
+    var percent = Number(payload.percent);
+    if (!isFinite(percent)) {
+      percent = 0;
+    }
+    percent = Math.max(0, Math.min(100, Math.round(percent)));
+    var detail = typeof payload.detail === 'string' ? payload.detail : '';
+    if (dom.diagnosticStage) {
+      dom.diagnosticStage.textContent = message;
+    }
+    if (dom.diagnosticBar) {
+      dom.diagnosticBar.style.width = percent + '%';
+    }
+    if (dom.diagnosticProgress) {
+      dom.diagnosticProgress.setAttribute('aria-valuenow', String(percent));
+    }
+    if (dom.diagnosticDetail) {
+      dom.diagnosticDetail.textContent = detail ? detail + '（' + percent + '%）' : percent + '%';
+    }
+  }
+
+  function resetDiagnosticProgressView() {
+    if (dom.diagnosticStage) {
+      dom.diagnosticStage.textContent = '正在准备环境信息…';
+    }
+    if (dom.diagnosticBar) {
+      dom.diagnosticBar.style.width = '0%';
+    }
+    if (dom.diagnosticProgress) {
+      dom.diagnosticProgress.setAttribute('aria-valuenow', '0');
+    }
+    if (dom.diagnosticDetail) {
+      dom.diagnosticDetail.textContent = '0%';
+    }
+    if (dom.btnDiagnosticAbort) {
+      dom.btnDiagnosticAbort.disabled = false;
+      dom.btnDiagnosticAbort.textContent = '取消生成';
+    }
+  }
+
+  function populateDiagnosticSuccess(res) {
+    if (dom.diagnosticSuccessName) {
+      dom.diagnosticSuccessName.textContent = res.fileName || '';
+    }
+    var lines = [
+      '保存位置：' + (res.path || ''),
+      '文件大小：' + formatPackageBytes(res.bytes),
+      '应用版本：v' + (res.appVersion || ''),
+      '包含日志：' + (Number(res.includedLogEntries) || 0) + ' 条',
+      res.screenshotStatus === 'captured'
+        ? '截图：已包含当前应用窗口截图'
+        : res.screenshotStatus === 'capture-failed'
+          ? '截图：截图获取失败，未包含截图'
+          : '截图：未包含截图'
+    ];
+    if (dom.diagnosticSuccessDetail) {
+      dom.diagnosticSuccessDetail.textContent = lines.join('\n');
+    }
+    var warnings = [];
+    if (res.logsTruncated || (Number(res.droppedEntries) || 0) > 0) {
+      warnings.push(
+        '日志已按时间保留最近记录（丢弃 ' + (Number(res.droppedEntries) || 0) +
+        ' 条），截断信息已写入 diagnostic-manifest.json。'
+      );
+    }
+    if (res.screenshotStatus === 'capture-failed') {
+      warnings.push('截图获取失败，诊断包未包含截图（原因已写入清单）。');
+    }
+    if (res.logsPartialFailure) {
+      warnings.push('部分日志无法读取，已在清单中标记。');
+    }
+    if (res.settingsReadStatus && res.settingsReadStatus !== 'ok') {
+      warnings.push('部分本地配置无法读取，已在清单中标记。');
+    }
+    if (dom.diagnosticSuccessWarning) {
+      dom.diagnosticSuccessWarning.textContent = warnings.join('\n');
+      dom.diagnosticSuccessWarning.hidden = warnings.length === 0;
+    }
+  }
+
+  function showDiagnosticFailure(message) {
+    state.diagnosticBusy = false;
+    var text = typeof message === 'string' && message ? message : '诊断包生成失败，请重试';
+    if (dom.diagnosticFailureMessage) {
+      dom.diagnosticFailureMessage.textContent = text;
+    }
+    setDiagnosticView('failure');
+    toast(text, 'error');
+    if (dom.btnDiagnosticFailureRetry) {
+      dom.btnDiagnosticFailureRetry.focus();
+    }
+  }
+
+  function startDiagnosticGeneration(includeScreenshot) {
+    if (state.diagnosticBusy) {
+      return;
+    }
+    if (!api || typeof api.generateDiagnosticBundle !== 'function') {
+      showDiagnosticFailure('操作失败，请重试');
+      return;
+    }
+    state.diagnosticBusy = true;
+    state.diagnosticScreenshot = Boolean(includeScreenshot);
+    resetDiagnosticProgressView();
+    setDiagnosticView('progress');
+
+    Promise.resolve()
+      .then(function () {
+        return api.generateDiagnosticBundle({
+          includeScreenshot: Boolean(includeScreenshot),
+          trigger: state.diagnosticTrigger
+        });
+      })
+      .then(function (res) {
+        state.diagnosticBusy = false;
+        if (res && res.cancelled && !res.error) {
+          setDiagnosticView('form');
+          if (dom.btnDiagnosticSubmit) {
+            dom.btnDiagnosticSubmit.focus();
+          }
+          return;
+        }
+        if (res && res.cancelled) {
+          toast('已取消生成诊断包', 'info');
+          announce('已取消生成诊断包');
+          if (state.diagnosticCloseAfterCancel) {
+            state.diagnosticCloseAfterCancel = false;
+            hideDiagnosticModalNow();
+            return;
+          }
+          resetDiagnosticForm(false);
+          setDiagnosticView('form');
+          if (dom.btnDiagnosticSubmit) {
+            dom.btnDiagnosticSubmit.focus();
+          }
+          return;
+        }
+        if (res && res.ok) {
+          state.diagnosticCloseAfterCancel = false;
+          populateDiagnosticSuccess(res);
+          setDiagnosticView('success');
+          toast('已生成诊断包：' + (res.fileName || ''), 'success');
+          announce('已生成诊断包：' + (res.fileName || ''));
+          return;
+        }
+        showDiagnosticFailure(res && res.error ? res.error : '诊断包生成失败，请重试');
+      })
+      .catch(function () {
+        if (state.diagnosticCloseAfterCancel) {
+          state.diagnosticCloseAfterCancel = false;
+          hideDiagnosticModalNow();
+          return;
+        }
+        showDiagnosticFailure('诊断包生成失败，请重试');
+      });
+  }
+
+  function handleDiagnosticAbort() {
+    if (!state.diagnosticBusy) {
+      closeDiagnosticBundleModal();
+      return;
+    }
+    if (dom.btnDiagnosticAbort) {
+      dom.btnDiagnosticAbort.disabled = true;
+      dom.btnDiagnosticAbort.textContent = '正在取消…';
+    }
+    if (api && typeof api.cancelDiagnosticBundle === 'function') {
+      Promise.resolve()
+        .then(function () {
+          return api.cancelDiagnosticBundle();
+        })
+        .catch(function () {
+          /* 取消失败时等待生成结果 */
+        });
+    }
+  }
+
+  function handleDiagnosticFailureRetry() {
+    if (state.diagnosticBusy) {
+      return;
+    }
+    resetDiagnosticForm(false);
+    setDiagnosticView('form');
+    if (dom.includeScreenshot) {
+      dom.includeScreenshot.focus();
+    }
+  }
+
+  function showDiagnosticNotice(payload) {
+    if (!payload || typeof payload !== 'object' || !dom.diagnosticNotice) {
+      return;
+    }
+    var trigger = typeof payload.trigger === 'string' && payload.trigger ? payload.trigger : 'settings';
+    state.diagnosticNotice = {
+      kind: typeof payload.kind === 'string' ? payload.kind : '',
+      trigger: trigger,
+      message: typeof payload.message === 'string' && payload.message ? payload.message : '检测到异常退出',
+      detail: typeof payload.detail === 'string' ? payload.detail : ''
+    };
+    if (dom.diagnosticNoticeTitle) {
+      dom.diagnosticNoticeTitle.textContent = state.diagnosticNotice.message;
+    }
+    if (dom.diagnosticNoticeDetail) {
+      dom.diagnosticNoticeDetail.textContent = state.diagnosticNotice.detail;
+      dom.diagnosticNoticeDetail.hidden = !state.diagnosticNotice.detail;
+    }
+    dom.diagnosticNotice.hidden = false;
+  }
+
+  function hideDiagnosticNotice() {
+    state.diagnosticNotice = null;
+    if (dom.diagnosticNotice) {
+      dom.diagnosticNotice.hidden = true;
+    }
+    if (dom.diagnosticNoticeTitle) {
+      dom.diagnosticNoticeTitle.textContent = '';
+    }
+    if (dom.diagnosticNoticeDetail) {
+      dom.diagnosticNoticeDetail.textContent = '';
+      dom.diagnosticNoticeDetail.hidden = true;
+    }
   }
 
   /* =========================================================

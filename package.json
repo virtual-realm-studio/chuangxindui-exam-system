@@ -42,7 +42,10 @@
       "store.js",
       "system-sound.js",
       "tray.js",
-      "net-diagnostics.js"
+      "net-diagnostics.js",
+      "diagnostic-redact.js",
+      "diagnostic-bundle.js",
+      "diagnostic-state.js"
     ],
     "fileAssociations": [
       {

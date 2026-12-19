@@ -26,6 +26,8 @@ const updateWindow = require('./update-window');
 const { checkUrlReachable } = require('./net-diagnostics');
 const { systemSound } = require('./system-sound');
 const examPackage = require('./exam-package');
+const diagnosticBundle = require('./diagnostic-bundle');
+const diagnosticState = require('./diagnostic-state');
 
 // 默认移除远程调试端口，除非显式允许（考试环境禁止调试）
 const ALLOW_REMOTE_DEBUG_ENV = 'EXAM_ALLOW_REMOTE_DEBUG';
@@ -71,6 +73,10 @@ const CSV_FILE_FILTER = [{ name: '考试批量导入 CSV', extensions: ['csv'] }
 
 // 诊断信息导出
 const DIAG_FILE_FILTER = [{ name: '诊断信息文本', extensions: ['txt'] }];
+const DIAGNOSTIC_BUNDLE_FILE_FILTER = [{ name: '诊断包', extensions: ['zip'] }];
+const DIAGNOSTIC_ERROR_SIGNATURE_WINDOW_MS = 10 * 60 * 1000;
+const DIAGNOSTIC_NOTICE_MAIN_CRASH_MESSAGE = '上次运行未正常结束。是否生成诊断包反馈给组织者？';
+const DIAGNOSTIC_NOTICE_DETAIL = '生成前会展示收集范围与隐私说明；诊断包只保存在本地，不会自动上传。';
 const IMPORT_EXAM_BLOCKED_BODY = '考试进行中，无法导入考试配置';
 const PROFILE_IMPORT_BLOCKED_EXAM_BODY = '考试进行中，无法导入配置方案';
 const PROFILE_IMPORT_BLOCKED_UPDATE_BODY = '正在更新，暂时无法导入配置方案';
@@ -324,6 +330,18 @@ let isQuitting = false;
 let updateFlowActive = false;
 // 考试包导出进行中：主进程防重、阻止自动更新检查与手动更新
 let packageExportTask = null;
+// 诊断包生成任务与主界面模态框显隐状态（全局同一时刻仅允许一个任务/模态框）
+let diagnosticBundleTask = null;
+let diagnosticModalVisible = false;
+let diagnosticSaveInProgress = false;
+let diagnosticOpenGuardUntil = 0;
+const diagnosticErrorSignatures = new Map();
+// 主进程异常退出、渲染进程崩溃提示状态（仅当前运行期）
+let startupExamStarting = false;
+let mainCrashPromptInFlight = false;
+let pendingRendererCrashNotice = null;
+let homeRendererCrashReloaded = false;
+let homeRendererCrashPromptedInRun = false;
 let sessionHeartbeatTimer = null;
 let emergencyExitDialogOpen = false;
 // 仅 E2E 使用的显示器覆盖，用于验证副屏遮挡逻辑
@@ -492,11 +510,68 @@ function createHomeWindow(options) {
   applyUiScaleToWindow(win);
 
   const { webContents } = win;
+  let pendingHomeCrashNotice = false;
+
   webContents.on('did-finish-load', () => {
     if (win.isDestroyed()) {
       return;
     }
     applyUiScaleToWindow(win);
+    try {
+      diagnosticState.markRunReady();
+    } catch (err) {
+      // 运行状态写入失败不影响主界面
+    }
+    if (pendingHomeCrashNotice) {
+      pendingHomeCrashNotice = false;
+      if (!homeRendererCrashPromptedInRun) {
+        homeRendererCrashPromptedInRun = true;
+        setTimeout(() => {
+          if (isQuitting || !getHomeWindow()) {
+            return;
+          }
+          sendToHome('home:diagnostic-notice', {
+            kind: 'home-crash',
+            trigger: 'home-crash-prompt',
+            message: '检测到主界面异常退出，是否生成诊断包？',
+            detail: DIAGNOSTIC_NOTICE_DETAIL
+          });
+        }, 120);
+      }
+    }
+    // 等 ready-to-show/show 完成后再判断主界面是否可见，避免误判为最小化启动
+    setTimeout(() => {
+      if (!isQuitting) {
+        deliverPostExamDiagnosticNotices();
+      }
+    }, 250);
+  });
+
+  webContents.on('render-process-gone', (_event, details) => {
+    if (isQuitting || win.isDestroyed()) {
+      return;
+    }
+    const reason = details && details.reason ? String(details.reason) : 'unknown';
+    if (reason === 'clean-exit') {
+      return;
+    }
+    const canReload = !homeRendererCrashReloaded;
+    try {
+      store.recordAudit('home-crash', { reason, recovered: canReload });
+    } catch (err) {
+      // 审计失败不影响主界面恢复
+    }
+    if (!canReload) {
+      return;
+    }
+    homeRendererCrashReloaded = true;
+    pendingHomeCrashNotice = true;
+    try {
+      webContents.reload();
+    } catch (err) {
+      pendingHomeCrashNotice = false;
+      console.warn('[main] 主界面崩溃后重载失败：', err && err.message ? err.message : err);
+    }
   });
 
   win.on('page-title-updated', (event) => {
@@ -521,6 +596,19 @@ function createHomeWindow(options) {
     }
     win.show();
     win.focus();
+    setTimeout(() => {
+      if (!isQuitting) {
+        deliverPostExamDiagnosticNotices();
+      }
+    }, 80);
+  });
+
+  win.on('show', () => {
+    setTimeout(() => {
+      if (!isQuitting) {
+        deliverPostExamDiagnosticNotices();
+      }
+    }, 80);
   });
 
   // 主界面只显示本地页面，禁止新窗口与页面跳转
@@ -684,6 +772,11 @@ function openSettings() {
 
 function quitApp() {
   isQuitting = true;
+  try {
+    diagnosticState.markCleanExit();
+  } catch (err) {
+    // 退出状态写入失败不影响退出
+  }
   // 正常退出应用：清理壳会话，避免下次启动误判为异常退出
   clearExamSession();
 
@@ -727,26 +820,37 @@ function createAppTray() {
    进入 / 退出考试
    ========================================================= */
 
-function showErrorDialog(message, detail) {
+function showErrorDialog(message, detail, options) {
   const parent = getHomeWindow();
-  const options = {
+  const opts = options && typeof options === 'object' ? options : {};
+  const diagnostic = opts.diagnostic && typeof opts.diagnostic === 'object' ? opts.diagnostic : null;
+  const dialogOptions = {
     type: 'error',
     title: APP_NAME,
     message,
     detail: detail || '',
-    buttons: ['确定'],
+    buttons: diagnostic ? ['确定', '生成诊断包…'] : ['确定'],
     defaultId: 0,
+    cancelId: 0,
     noLink: true
   };
-  const request = parent ? dialog.showMessageBox(parent, options) : dialog.showMessageBox(options);
-  request.catch(() => {});
+  const request = parent
+    ? dialog.showMessageBox(parent, dialogOptions)
+    : dialog.showMessageBox(dialogOptions);
+  request
+    .then((result) => {
+      if (diagnostic && result && result.response === 1) {
+        openDiagnosticBundleFromError(message, detail, diagnostic);
+      }
+    })
+    .catch(() => {});
 }
 
 // 等主界面显示后再挂错误框，保证冷启动失败时先看到主界面
-function showErrorDialogAfterHomeVisible(message, detail) {
+function showErrorDialogAfterHomeVisible(message, detail, options) {
   const win = getHomeWindow();
   if (!win) {
-    setTimeout(() => showErrorDialogAfterHomeVisible(message, detail), 50);
+    setTimeout(() => showErrorDialogAfterHomeVisible(message, detail, options), 50);
     return;
   }
   let delivered = false;
@@ -755,7 +859,7 @@ function showErrorDialogAfterHomeVisible(message, detail) {
       return;
     }
     delivered = true;
-    setTimeout(() => showErrorDialog(message, detail), 150);
+    setTimeout(() => showErrorDialog(message, detail, options), 150);
   };
   if (win.isVisible()) {
     deliver();
@@ -764,6 +868,675 @@ function showErrorDialogAfterHomeVisible(message, detail) {
   win.once('show', deliver);
   // 极端情况下主界面未能触发 show，仍保证错误可见
   setTimeout(deliver, 2000);
+}
+
+function diagnosticErrorOptions(category, trigger) {
+  return {
+    diagnostic: {
+      trigger: trigger || 'home-error',
+      category: typeof category === 'string' ? category : 'general'
+    }
+  };
+}
+
+function isDiagnosticBusy() {
+  return Boolean(diagnosticBundleTask || diagnosticSaveInProgress);
+}
+
+function normalizeDiagnosticErrorSignature(message, detail) {
+  const raw = `${message || ''}\n${String(detail || '').split(/\r?\n/)[0] || ''}`;
+  return raw
+    .replace(/\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?/g, '<TIME>')
+    .replace(/[A-Za-z]:[\\/][^\s"'<>|]+/g, '<PATH>')
+    .replace(/(?:\/[\w.-]+){2,}/g, '<PATH>')
+    .replace(/\b\d{10,13}\b/g, '<NUM>')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function openDiagnosticBundleFromError(message, detail, diagnostic) {
+  const info = diagnostic && typeof diagnostic === 'object' ? diagnostic : {};
+  const now = Date.now();
+  for (const [key, at] of diagnosticErrorSignatures) {
+    if (now - at > DIAGNOSTIC_ERROR_SIGNATURE_WINDOW_MS) {
+      diagnosticErrorSignatures.delete(key);
+    }
+  }
+  const signature = normalizeDiagnosticErrorSignature(message, detail);
+  if (diagnosticErrorSignatures.has(signature)) {
+    return false;
+  }
+  if (diagnosticModalVisible || isDiagnosticBusy() || now < diagnosticOpenGuardUntil) {
+    return false;
+  }
+  diagnosticErrorSignatures.set(signature, now);
+  diagnosticOpenGuardUntil = now + 400;
+  // 错误对话框优先：合并/清除同时待展示的崩溃提示，避免连续弹框
+  try {
+    if (diagnosticState.getPendingCrash()) {
+      diagnosticState.consumePendingCrashPrompt();
+    }
+  } catch (err) {
+    // 忽略状态清理失败
+  }
+  pendingRendererCrashNotice = null;
+  showHomeWindow();
+  openDiagnosticBundleInHome({
+    trigger: info.trigger || 'home-error',
+    category: info.category || 'general'
+  });
+  return true;
+}
+
+function openDiagnosticBundleInHome(payload) {
+  const info = payload && typeof payload === 'object' ? payload : {};
+  const trigger = diagnosticBundle.TRIGGERS.includes(info.trigger) ? info.trigger : 'settings';
+  if (diagnosticModalVisible || isDiagnosticBusy()) {
+    return false;
+  }
+  showHomeWindow();
+  const home = getHomeWindow();
+  if (!home) {
+    return false;
+  }
+  const deliver = () => {
+    if (!getHomeWindow() || diagnosticModalVisible || isDiagnosticBusy()) {
+      return;
+    }
+    sendToHome('home:open-diagnostic-bundle', {
+      trigger,
+      category: typeof info.category === 'string' ? info.category : ''
+    });
+  };
+  if (home.webContents.isLoading()) {
+    home.webContents.once('did-finish-load', deliver);
+  } else {
+    deliver();
+  }
+  return true;
+}
+
+/* =========================================================
+   诊断包生成、截图与崩溃提示
+   ========================================================= */
+
+function buildDiagnosticSaveOptions(nowMs, appVersion, parent) {
+  const options = {
+    title: '生成诊断包',
+    defaultPath: path.join(
+      app.getPath('documents'),
+      diagnosticBundle.buildDefaultFileName(appVersion, nowMs)
+    ),
+    filters: DIAGNOSTIC_BUNDLE_FILE_FILTER,
+    properties: ['createDirectory', 'showOverwriteConfirmation']
+  };
+  return { options, parent };
+}
+
+function captureWindowPng(targetWin, capturedWindow) {
+  return new Promise((resolve, reject) => {
+    const fail = (code) => {
+      const err = new Error(code);
+      err.code = code;
+      reject(err);
+    };
+    if (!targetWin || targetWin.isDestroyed()) {
+      fail('window-destroyed');
+      return;
+    }
+    try {
+      if (!targetWin.isVisible()) {
+        fail('window-hidden');
+        return;
+      }
+      if (typeof targetWin.isMinimized === 'function' && targetWin.isMinimized()) {
+        fail('window-minimized');
+        return;
+      }
+      if (!targetWin.webContents || targetWin.webContents.isDestroyed()) {
+        fail('window-unavailable');
+        return;
+      }
+    } catch (err) {
+      fail('window-unavailable');
+      return;
+    }
+
+    let settled = false;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn(value);
+    };
+    const timer = setTimeout(() => finish(fail, 'capture-timeout'), 5000);
+
+    Promise.resolve()
+      .then(() => targetWin.webContents.capturePage())
+      .then((image) => {
+        if (!image || (typeof image.isEmpty === 'function' && image.isEmpty())) {
+          finish(fail, 'empty-image');
+          return;
+        }
+        try {
+          let size = image.getSize();
+          let buffer = image.toPNG();
+          if (buffer.length > diagnosticBundle.SCREENSHOT_MAX_RAW_BYTES) {
+            const maxEdge = diagnosticBundle.SCREENSHOT_MAX_EDGE;
+            const longest = Math.max(size.width || 0, size.height || 0) || 1;
+            const scale = Math.min(1, maxEdge / longest);
+            const resized = image.resize({
+              width: Math.max(1, Math.round((size.width || 1) * scale)),
+              height: Math.max(1, Math.round((size.height || 1) * scale))
+            });
+            size = resized.getSize();
+            buffer = resized.toPNG();
+          }
+          if (!buffer || buffer.length === 0) {
+            finish(fail, 'empty-image');
+            return;
+          }
+          if (buffer.length > diagnosticBundle.SCREENSHOT_MAX_BYTES) {
+            finish(fail, 'too-large');
+            return;
+          }
+          finish(resolve, {
+            buffer,
+            width: size.width || 0,
+            height: size.height || 0,
+            capturedWindow: capturedWindow === 'exam' ? 'exam' : 'home',
+            capturedAtMs: Date.now()
+          });
+        } catch (err) {
+          finish(fail, 'encode-failed');
+        }
+      })
+      .catch(() => finish(fail, 'capture-failed'));
+  });
+}
+
+function recordDiagnosticBundleSuccess(result) {
+  try {
+    store.recordAudit('diagnostic-bundle-export', {
+      trigger: result.trigger,
+      bytes: result.bytes,
+      hasScreenshot: result.hasScreenshot === true,
+      logsTruncated: result.logsTruncated === true,
+      includedLogEntries: result.includedLogEntries || 0,
+      formatVersion: diagnosticBundle.FORMAT_VERSION
+    });
+  } catch (err) {
+    // 审计写入失败不影响诊断包结果
+  }
+}
+
+function recordDiagnosticBundleFailure(err, trigger) {
+  try {
+    store.recordRuntimeLog('startup', 'diagnostic-bundle-failed', {
+      level: 'error',
+      message: '生成诊断包失败',
+      detail: {
+        code: err && err.code ? String(err.code) : 'build-failed',
+        trigger: typeof trigger === 'string' ? trigger : 'settings'
+      }
+    });
+  } catch (err2) {
+    // 日志写入失败忽略
+  }
+}
+
+async function runDiagnosticBundleTask(options) {
+  const opts = options && typeof options === 'object' ? options : {};
+  if (diagnosticBundleTask) {
+    throw new diagnosticBundle.DiagnosticError('busy', diagnosticBundle.ERRORS.busy);
+  }
+  const parentWin = opts.parentWin || null;
+  const source = opts.source === 'exam' ? 'exam' : 'home';
+  const controller = new AbortController();
+  const task = {
+    controller,
+    source,
+    targetPath: opts.targetPath,
+    includeScreenshot: opts.includeScreenshot === true,
+    parentWin
+  };
+  diagnosticBundleTask = task;
+  const onParentClosed = () => {
+    try {
+      controller.abort();
+    } catch (err) {
+      // 忽略中止失败
+    }
+  };
+  if (parentWin && typeof parentWin.once === 'function') {
+    parentWin.once('closed', onParentClosed);
+  }
+  try {
+    const captureTarget = opts.captureTarget === 'exam' ? 'exam' : 'home';
+    const result = await diagnosticBundle.generateDiagnosticBundle({
+      targetPath: opts.targetPath,
+      appVersion: app.getVersion(),
+      trigger: opts.trigger,
+      includeScreenshot: opts.includeScreenshot === true,
+      signal: controller.signal,
+      elevated: process.argv.includes(ELEVATED_FLAG),
+      nowMs: Date.now(),
+      captureScreenshot: opts.includeScreenshot === true
+        ? () => captureWindowPng(
+            captureTarget === 'exam' ? getExamWindow() : getHomeWindow(),
+            captureTarget
+          )
+        : null,
+      onProgress: (progress) => {
+        if (source === 'home' && diagnosticBundleTask === task) {
+          sendToHome('home:diagnostic-bundle-progress', progress);
+        }
+      }
+    });
+    recordDiagnosticBundleSuccess(result);
+    return result;
+  } catch (err) {
+    if (err && err.code !== 'cancelled') {
+      recordDiagnosticBundleFailure(err, opts.trigger);
+    }
+    throw err;
+  } finally {
+    if (parentWin && typeof parentWin.removeListener === 'function') {
+      try {
+        parentWin.removeListener('closed', onParentClosed);
+      } catch (err) {
+        // 忽略监听移除失败
+      }
+    }
+    if (diagnosticBundleTask === task) {
+      diagnosticBundleTask = null;
+    }
+  }
+}
+
+async function generateDiagnosticBundleFromHome(payload) {
+  if (isDiagnosticBusy()) {
+    return { ok: false, error: diagnosticBundle.ERRORS.busy };
+  }
+  const input = payload && typeof payload === 'object' ? payload : {};
+  const trigger = diagnosticBundle.TRIGGERS.includes(input.trigger) ? input.trigger : 'settings';
+  const includeScreenshot = input.includeScreenshot === true;
+  const parent = getHomeWindow();
+  const nowMs = Date.now();
+  const save = buildDiagnosticSaveOptions(nowMs, app.getVersion(), parent);
+  let choice;
+  try {
+    choice = parent
+      ? await dialog.showSaveDialog(parent, save.options)
+      : await dialog.showSaveDialog(save.options);
+  } catch (err) {
+    return { ok: false, error: diagnosticBundle.ERRORS.saveFailed };
+  }
+  if (!choice || choice.canceled || !choice.filePath) {
+    return { cancelled: true };
+  }
+  const targetPath = choice.filePath.toLowerCase().endsWith('.zip')
+    ? choice.filePath
+    : `${choice.filePath}.zip`;
+
+  diagnosticSaveInProgress = true;
+  try {
+    const result = await runDiagnosticBundleTask({
+      targetPath,
+      trigger,
+      includeScreenshot,
+      source: 'home',
+      parentWin: parent,
+      captureTarget: 'home'
+    });
+    return {
+      ok: true,
+      fileName: result.fileName,
+      path: result.path,
+      bytes: result.bytes,
+      appVersion: result.appVersion,
+      hasScreenshot: result.hasScreenshot,
+      screenshotStatus: result.screenshotStatus,
+      screenshotErrorCode: result.screenshotErrorCode,
+      logsTruncated: result.logsTruncated,
+      includedLogEntries: result.includedLogEntries,
+      droppedEntries: result.droppedEntries,
+      logsPartialFailure: result.logsPartialFailure,
+      settingsReadStatus: result.settingsReadStatus,
+      sessionStatus: result.sessionStatus
+    };
+  } catch (err) {
+    if (err && err.code === 'cancelled') {
+      return { ok: false, cancelled: true, error: diagnosticBundle.ERRORS.cancelled };
+    }
+    return {
+      ok: false,
+      error: err && err.message ? String(err.message) : diagnosticBundle.ERRORS.buildFailed
+    };
+  } finally {
+    diagnosticSaveInProgress = false;
+  }
+}
+
+function cancelDiagnosticBundle() {
+  if (!diagnosticBundleTask) {
+    return { ok: false, error: '当前没有进行中的诊断包任务' };
+  }
+  try {
+    diagnosticBundleTask.controller.abort();
+  } catch (err) {
+    // 忽略中止失败
+  }
+  return { ok: true };
+}
+
+function formatDiagnosticBytes(value) {
+  const bytes = Number(value) || 0;
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+async function askScreenshotRiskOnExam(win) {
+  const risk = await dialog.showMessageBox(win, {
+    type: 'warning',
+    title: '截图风险确认',
+    message: '截图可能包含题目、答案或个人信息',
+    detail: '将只截取当前考试窗口画面（不抓全屏、副屏或其他应用）并写入诊断包。是否附带截图由你自行决定并承担风险。',
+    buttons: ['我已知晓，附带截图继续', '取消'],
+    defaultId: 1,
+    cancelId: 1,
+    noLink: true
+  });
+  return Boolean(risk && risk.response === 0);
+}
+
+// 考试窗口内原生诊断流程：隐私确认 →（可选）截图风险确认 → 保存对话框 → 生成 → 结果框
+async function runExamDiagnosticFlow(options) {
+  const opts = options && typeof options === 'object' ? options : {};
+  let win = getExamWindow();
+  if (!win) {
+    return { cancelled: true };
+  }
+  if (isDiagnosticBusy() || diagnosticModalVisible) {
+    try {
+      await dialog.showMessageBox(win, {
+        type: 'info',
+        title: APP_NAME,
+        message: diagnosticBundle.ERRORS.busy,
+        buttons: ['确定'],
+        defaultId: 0,
+        noLink: true
+      });
+    } catch (err) {
+      // 窗口已关闭时忽略
+    }
+    return { ok: false, busy: true, error: diagnosticBundle.ERRORS.busy };
+  }
+  const trigger = opts.trigger === 'exam-crash' ? 'exam-crash' : 'exam-error';
+  let includeScreenshot = false;
+
+  try {
+    const privacy = await dialog.showMessageBox(win, {
+      type: 'question',
+      title: '生成诊断包',
+      message: '是否生成诊断包并保存到本地？',
+      detail: [
+        '收集范围：基础环境、最近 24 小时日志、脱敏设置、会话元数据。',
+        '明确不收集：考试答案、题库、考试页面内容、Cookie、localStorage。',
+        '脱敏说明：用户名、计算机名、IP 地址、MAC 地址与用户目录路径替换为占位符；令牌、密码、凭据移除。',
+        '日志单包上限 5 MB，超出时按时间保留最新记录并在清单中标记；诊断包只保存在本地，不会自动上传。'
+      ].join('\n'),
+      buttons: ['生成诊断包（不含截图）', '附带截图并生成…', '取消'],
+      defaultId: 2,
+      cancelId: 2,
+      noLink: true
+    });
+    if (!privacy || privacy.response >= 2) {
+      return { cancelled: true };
+    }
+    includeScreenshot = privacy.response === 1;
+    if (includeScreenshot) {
+      const confirmed = await askScreenshotRiskOnExam(win);
+      if (!confirmed) {
+        return { cancelled: true };
+      }
+    }
+  } catch (err) {
+    return { cancelled: true };
+  }
+
+  diagnosticSaveInProgress = true;
+  try {
+    for (;;) {
+      win = getExamWindow();
+      if (!win) {
+        return { cancelled: true };
+      }
+      let targetPath;
+      try {
+        const save = buildDiagnosticSaveOptions(Date.now(), app.getVersion(), win);
+        const choice = await dialog.showSaveDialog(win, save.options);
+        if (!choice || choice.canceled || !choice.filePath) {
+          return { cancelled: true };
+        }
+        targetPath = choice.filePath.toLowerCase().endsWith('.zip')
+          ? choice.filePath
+          : `${choice.filePath}.zip`;
+      } catch (err) {
+        return { ok: false, error: diagnosticBundle.ERRORS.saveFailed };
+      }
+
+      let result = null;
+      let failureMessage = '';
+      try {
+        result = await runDiagnosticBundleTask({
+          targetPath,
+          trigger,
+          includeScreenshot,
+          source: 'exam',
+          parentWin: win,
+          captureTarget: 'exam'
+        });
+      } catch (err) {
+        if (err && err.code === 'cancelled') {
+          return { cancelled: true };
+        }
+        failureMessage = err && err.message ? String(err.message) : diagnosticBundle.ERRORS.buildFailed;
+      }
+
+      const currentWin = getExamWindow();
+      if (!currentWin) {
+        return { cancelled: true };
+      }
+
+      if (result && result.ok) {
+        const detailLines = [
+          `保存位置：${result.path}`,
+          `文件大小：${formatDiagnosticBytes(result.bytes)}`,
+          `应用版本：v${result.appVersion}`,
+          result.screenshotStatus === 'captured'
+            ? '截图：已包含当前考试窗口截图（可能包含题目、答案或个人信息）'
+            : result.screenshotStatus === 'capture-failed'
+              ? '截图：截图获取失败，未包含截图（原因已写入清单）'
+              : '截图：未包含截图',
+          result.logsTruncated
+            ? `日志：${result.includedLogEntries} 条；日志已按时间保留最近记录（丢弃 ${result.droppedEntries} 条），截断信息已写入 diagnostic-manifest.json。`
+            : `日志：${result.includedLogEntries} 条`
+        ];
+        if (result.logsPartialFailure) {
+          detailLines.push('部分日志无法读取，已在清单中标记');
+        }
+        if (result.settingsReadStatus && result.settingsReadStatus !== 'ok') {
+          detailLines.push('部分本地配置无法读取，已在清单中标记');
+        }
+        detailLines.push('请手动发送给组织者；应用不会自动上传。');
+        try {
+          await dialog.showMessageBox(currentWin, {
+            type: 'info',
+            title: APP_NAME,
+            message: `诊断包已生成：${result.fileName}`,
+            detail: detailLines.join('\n'),
+            buttons: ['确定'],
+            defaultId: 0,
+            noLink: true
+          });
+        } catch (err) {
+          // 窗口销毁则不再弹结果框
+        }
+        return result;
+      }
+
+      let retry = false;
+      try {
+        const choice = await dialog.showMessageBox(currentWin, {
+          type: 'error',
+          title: APP_NAME,
+          message: failureMessage || diagnosticBundle.ERRORS.buildFailed,
+          detail: '未生成最终文件，临时文件已清理。',
+          buttons: ['重试', '取消'],
+          defaultId: 0,
+          cancelId: 1,
+          noLink: true
+        });
+        retry = Boolean(choice && choice.response === 0);
+      } catch (err) {
+        return { ok: false, error: failureMessage || diagnosticBundle.ERRORS.buildFailed };
+      }
+      if (!retry) {
+        return { ok: false, error: failureMessage || diagnosticBundle.ERRORS.buildFailed };
+      }
+      if (includeScreenshot) {
+        try {
+          const confirmed = await askScreenshotRiskOnExam(currentWin);
+          if (!confirmed) {
+            return { cancelled: true };
+          }
+        } catch (err) {
+          return { cancelled: true };
+        }
+      }
+    }
+  } finally {
+    diagnosticSaveInProgress = false;
+  }
+}
+
+function deliverPostExamDiagnosticNotices() {
+  if (isQuitting) {
+    return;
+  }
+  if (getExamWindow() || startupExamStarting) {
+    return;
+  }
+  deliverPendingRendererCrashNotice();
+  maybePresentPendingMainCrashPrompt();
+}
+
+function handleExamDiagnosticEvent(event, detail) {
+  if (event !== 'exam-crash') {
+    return;
+  }
+  const info = detail && typeof detail === 'object' ? detail : {};
+  const count = Number(info.count) || 0;
+  const reason = info.reason ? String(info.reason) : 'unknown';
+  if (count > 2) {
+    // 连续异常已进入阻塞式错误对话框，不再追加主界面提示（避免重复）
+    pendingRendererCrashNotice = null;
+    return;
+  }
+  const previous = pendingRendererCrashNotice;
+  pendingRendererCrashNotice = {
+    count: previous && previous.count ? previous.count + 1 : 1,
+    reason,
+    at: Date.now()
+  };
+}
+
+function deliverPendingRendererCrashNotice() {
+  if (!pendingRendererCrashNotice) {
+    return;
+  }
+  const notice = pendingRendererCrashNotice;
+  pendingRendererCrashNotice = null;
+  const home = getHomeWindow();
+  const visible = Boolean(home && home.isVisible());
+  if (!visible && appTray) {
+    appTray.notify('检测到考试页面异常，可在设置页生成诊断包');
+  }
+  sendToHome('home:diagnostic-notice', {
+    kind: 'renderer-crash',
+    trigger: 'renderer-crash-prompt',
+    message: `检测到考试页面曾异常退出（本次会话 ${notice.count} 次，原因：${notice.reason}）`,
+    detail: '是否生成诊断包反馈给组织者？生成前会展示收集范围与隐私说明。'
+  });
+}
+
+function maybePresentPendingMainCrashPrompt() {
+  if (isQuitting || mainCrashPromptInFlight) {
+    return;
+  }
+  if (getExamWindow() || startupExamStarting) {
+    return;
+  }
+  const pending = diagnosticState.getPendingCrash();
+  if (!pending) {
+    return;
+  }
+  const home = getHomeWindow();
+  if (!home) {
+    return;
+  }
+  if (home.webContents && home.webContents.isLoading()) {
+    return;
+  }
+  const consumeAndBanner = () => {
+    const consumed = diagnosticState.consumePendingCrashPrompt();
+    if (!consumed) {
+      return;
+    }
+    if (!home.isVisible() && appTray) {
+      appTray.notify('检测到上次运行异常退出，可在设置页生成诊断包');
+    }
+    sendToHome('home:diagnostic-notice', {
+      kind: 'main-crash',
+      trigger: 'main-crash-prompt',
+      message: '检测到上次运行异常退出',
+      detail: DIAGNOSTIC_NOTICE_MAIN_CRASH_MESSAGE
+    });
+  };
+
+  const visible = home.isVisible();
+  if (!visible || pending.suppressNative) {
+    consumeAndBanner();
+    return;
+  }
+
+  const consumed = diagnosticState.consumePendingCrashPrompt();
+  if (!consumed) {
+    return;
+  }
+  mainCrashPromptInFlight = true;
+  dialog
+    .showMessageBox(home, {
+      type: 'warning',
+      title: '检测到上次运行异常退出',
+      message: DIAGNOSTIC_NOTICE_MAIN_CRASH_MESSAGE,
+      detail: DIAGNOSTIC_NOTICE_DETAIL,
+      buttons: ['生成诊断包…', '忽略'],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true
+    })
+    .then((result) => {
+      if (result && result.response === 0) {
+        openDiagnosticBundleInHome({ trigger: 'main-crash-prompt', category: 'main-crash' });
+      }
+    })
+    .catch(() => {})
+    .finally(() => {
+      mainCrashPromptInFlight = false;
+    });
 }
 
 /* ---------- 壳会话：保存 URL/名称/时间/退出码哈希，正常退出清理 ---------- */
@@ -940,6 +1713,11 @@ function onExamClosed() {
     beepSystemSound();
   }
 
+  // 考试结束后稍候投递崩溃提示（等待主界面显隐状态落定）
+  setTimeout(() => {
+    deliverPostExamDiagnosticNotices();
+  }, 150);
+
   // 托盘不可用时不做隐藏，直接显示主界面，保证应用仍可使用
   if (!appTray) {
     showHomeWindow();
@@ -992,7 +1770,7 @@ async function resumeExamFromSession(record) {
     // 启动失败或被硬阻断时保留会话，条件满足后可在有效期内再次尝试
     showHomeWindow();
     if (result && result.error) {
-      showErrorDialog('无法重开考试', result.error);
+      showErrorDialog('无法重开考试', result.error, diagnosticErrorOptions('exam-start'));
     }
   }
   return result;
@@ -1109,6 +1887,10 @@ async function startExam(id, options) {
     return { ok: true };
   }
 
+  // 进入新考试：清空上一次考试的渲染进程崩溃提示
+  pendingRendererCrashNotice = null;
+  sendToHome('home:clear-diagnostic-notice');
+
   // 写入壳会话：只包含考试 URL/名称/时间与退出码哈希，不读取页面状态
   beginExamSession(exam, opts.resumeSession);
 
@@ -1123,8 +1905,10 @@ async function startExam(id, options) {
       keyboardLockEnabled: policy.keyboardLockEnabled,
       isQuitting: () => isQuitting,
       onEmergencyExit: () => requestEmergencyExit(),
+      onGenerateDiagnostic: (payload) => runExamDiagnosticFlow(payload),
       getDisplays: E2E_MODE ? () => e2eDisplaysOverride || screen.getAllDisplays() : undefined,
       onEvent: (event, detail) => {
+        handleExamDiagnosticEvent(event, detail);
         store.recordAudit(event, {
           examId: exam.id,
           examName: exam.name,
@@ -1166,7 +1950,7 @@ async function startExam(id, options) {
     clearExamSession();
     console.warn('[main] 创建考试窗口失败：', err && err.message ? err.message : err);
     showHomeWindow();
-    showErrorDialog('无法进入考试', err && err.message ? err.message : String(err));
+    showErrorDialog('无法进入考试', err && err.message ? err.message : String(err), diagnosticErrorOptions('exam-start'));
     return { ok: false, error: '无法启动考试窗口' };
   }
 }
@@ -1347,7 +2131,7 @@ async function importExamFromFile(filePath) {
   }
 
   const fail = (error) => {
-    showErrorDialog('无法导入考试配置', error);
+    showErrorDialog('无法导入考试配置', error, diagnosticErrorOptions('config-import'));
     return { ok: false, error };
   };
 
@@ -1436,7 +2220,7 @@ async function importExamFromFile(filePath) {
   const result = store.importExam(exam, strategy, existingId);
   if (!result || !result.ok) {
     const error = result && result.error ? result.error : '无法导入考试配置';
-    showErrorDialog('无法导入考试配置', error);
+    showErrorDialog('无法导入考试配置', error, diagnosticErrorOptions('config-import'));
     return { ok: false, error };
   }
 
@@ -1757,10 +2541,11 @@ function notifyPackageImportBlocked(body, reason, source) {
 
 function showPackageImportError(error) {
   const win = getHomeWindow();
+  const options = diagnosticErrorOptions('package-import');
   if (win && win.isVisible()) {
-    showErrorDialog('无法导入考试包', error);
+    showErrorDialog('无法导入考试包', error, options);
   } else {
-    showErrorDialogAfterHomeVisible('无法导入考试包', error);
+    showErrorDialogAfterHomeVisible('无法导入考试包', error, options);
   }
 }
 
@@ -1906,7 +2691,7 @@ async function importExamPackageFromCli(packagePath, options) {
   if (!started || !started.ok) {
     showHomeWindow();
     if (started && started.error) {
-      showErrorDialog('无法进入考试', started.error);
+      showErrorDialog('无法进入考试', started.error, diagnosticErrorOptions('exam-start'));
     }
   }
   return {
@@ -2018,7 +2803,7 @@ async function importExamsCsvDialog() {
   }
   if (!parsed.rows.length) {
     const firstError = parsed.errors.length ? parsed.errors[0].message : 'CSV 中没有有效的考试数据';
-    showErrorDialog('无法批量导入考试', firstError);
+    showErrorDialog('无法批量导入考试', firstError, diagnosticErrorOptions('csv-import'));
     return { ok: false, error: firstError };
   }
 
@@ -2055,7 +2840,7 @@ async function importExamsCsvDialog() {
   const result = store.importExamsBulk(parsed.rows);
   if (!result || !result.ok) {
     const error = result && result.error ? result.error : '批量导入考试失败';
-    showErrorDialog('无法批量导入考试', error);
+    showErrorDialog('无法批量导入考试', error, diagnosticErrorOptions('csv-import'));
     return { ok: false, error };
   }
 
@@ -2742,6 +3527,17 @@ function registerIpcHandlers() {
 
   handleHome('home:export-diagnostics', () => exportDiagnosticsFile());
 
+  handleHome(
+    'home:generate-diagnostic-bundle',
+    (_event, payload) => generateDiagnosticBundleFromHome(payload),
+    () => ({ ok: false, error: '无效请求' })
+  );
+  handleHome('home:cancel-diagnostic-bundle', () => cancelDiagnosticBundle());
+  handleHome('home:set-diagnostic-modal-visible', (_event, visible) => {
+    diagnosticModalVisible = Boolean(visible);
+    return { ok: true };
+  });
+
   handleHome('home:set-theme', (_event, theme) => {
     const result = store.setTheme(theme);
     if (result && result.ok) {
@@ -2871,6 +3667,11 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   isQuitting = true;
+  try {
+    diagnosticState.markCleanExit();
+  } catch (err) {
+    // 忽略退出状态写入失败
+  }
 });
 
 // 进程退出时若考试仍在进行，记录退出码哈希供下次启动判断异常退出
@@ -2888,9 +3689,19 @@ process.on('exit', (code) => {
 // 关机 / 注销时系统直接结束会话：标记退出态，不拦截窗口关闭，避免阻止系统关机
 app.on('session-end', () => {
   isQuitting = true;
+  try {
+    diagnosticState.markCleanExit();
+  } catch (err) {
+    // 忽略退出状态写入失败
+  }
 });
 
 app.on('will-quit', () => {
+  try {
+    diagnosticState.markCleanExit();
+  } catch (err) {
+    // 忽略退出状态写入失败
+  }
   if (appTray) {
     appTray.destroy();
   }
@@ -2956,7 +3767,7 @@ async function processSecondInstance(args) {
     const conflictError = '考试包参数不能与其他导入或进入考试参数同时使用';
     recordStartupCli(cli, 'second-instance', conflictError);
     showHomeWindow();
-    showErrorDialogAfterHomeVisible('启动参数处理失败', conflictError);
+    showErrorDialogAfterHomeVisible('启动参数处理失败', conflictError, diagnosticErrorOptions('startup'));
     return;
   }
 
@@ -2977,7 +3788,7 @@ async function processSecondInstance(args) {
       console.warn('[main] 第二实例导入考试包失败：', message);
       recordStartupCli(cli, 'second-instance', message);
       showHomeWindow();
-      showErrorDialogAfterHomeVisible('无法导入考试包', message);
+      showErrorDialogAfterHomeVisible('无法导入考试包', message, diagnosticErrorOptions('package-import'));
     }
     return;
   }
@@ -3013,7 +3824,7 @@ async function processSecondInstance(args) {
       if (!result || !result.ok) {
         showHomeWindow();
         if (result && result.error) {
-          showErrorDialog('无法进入考试', result.error);
+          showErrorDialog('无法进入考试', result.error, diagnosticErrorOptions('exam-start'));
         }
       }
     }).catch((err) => {
@@ -3052,7 +3863,7 @@ async function processSecondInstance(args) {
       sendToHome('home:refresh-state');
     }
     if (cliError) {
-      showErrorDialogAfterHomeVisible('启动参数处理失败', cliError);
+      showErrorDialogAfterHomeVisible('启动参数处理失败', cliError, diagnosticErrorOptions('startup'));
     }
     return;
   }
@@ -3077,6 +3888,26 @@ if (ensureAdministrator()) {
         cleanupStaleDevShortcut();
         configureSessionPermissions();
         registerIpcHandlers();
+        // 主进程异常退出检测：读取上次运行状态后写入本次 run-state（已取得单实例锁且完成提权判定）
+        try {
+          const runInfo = diagnosticState.initRunState({ appVersion: app.getVersion() });
+          if (runInfo.abnormal) {
+            store.recordAudit('app-abnormal-exit', {
+              previousVersion: runInfo.pendingCrash && runInfo.pendingCrash.appVersion
+                ? runInfo.pendingCrash.appVersion
+                : ''
+            });
+          }
+          if (runInfo.pendingCrash && runInfo.pendingCrash.suppressNative) {
+            store.recordRuntimeLog('startup', 'diagnostic-crash-loop-suppressed', {
+              level: 'warn',
+              message: '连续异常退出，已抑制诊断包原生提示',
+              detail: { shortRunStreak: runInfo.shortRunStreak }
+            });
+          }
+        } catch (err) {
+          console.warn('[main] 初始化运行状态失败：', err && err.message ? err.message : err);
+        }
         store.recordAudit('app-start', { version: app.getVersion() });
         store.recordRuntimeLog('startup', 'app-start', {
           level: 'info',
@@ -3093,9 +3924,14 @@ if (ensureAdministrator()) {
         });
         // 每天首次启动自动备份一次数据
         store.backupIfNeeded();
-        // 启动时清理超过 24 小时的考试包导出临时目录残留
+        // 启动时清理超过 24 小时的考试包与诊断包临时目录残留
         try {
           examPackage.cleanupStaleTempDirs();
+        } catch (err) {
+          // 清理失败不影响启动
+        }
+        try {
+          diagnosticBundle.cleanupStaleTempDirs();
         } catch (err) {
           // 清理失败不影响启动
         }
@@ -3156,6 +3992,12 @@ if (ensureAdministrator()) {
             !initialCliOptions.examPackage) ||
           (store.getStartMinimized() && Boolean(appTray) && !pendingExamFile &&
             !initialCliOptions.profile && !initialCliOptions.examPackage && !startupCliError);
+        // 自动重开/命令行进入考试优先：异常退出提示延后到考试结束回到主界面后
+        startupExamStarting = !startupCliError && (
+          Boolean(initialCliOptions.exam) ||
+          Boolean(resumable.resume) ||
+          Boolean(startupPackagePath)
+        );
         createHomeWindow({ showOnReady: !hideOnStart });
         if (startupProfileImport) {
           // 等主界面加载完成后刷新数据并显示一次成功 Toast
@@ -3182,7 +4024,8 @@ if (ensureAdministrator()) {
           if (resumable.resume) {
             shellSession.clearSession();
           }
-          showErrorDialogAfterHomeVisible('启动参数处理失败', startupCliError);
+          startupExamStarting = false;
+          showErrorDialogAfterHomeVisible('启动参数处理失败', startupCliError, diagnosticErrorOptions('startup'));
         } else if (startupPackagePath) {
           waitForHomeVisible()
             .then(() => new Promise((resolve) => setTimeout(resolve, 250)))
@@ -3205,7 +4048,11 @@ if (ensureAdministrator()) {
               console.warn('[main] 启动时导入考试包失败：', message);
               recordStartupCli(initialCliOptions, 'launch', message);
               showHomeWindow();
-              showErrorDialogAfterHomeVisible('无法导入考试包', message);
+              showErrorDialogAfterHomeVisible('无法导入考试包', message, diagnosticErrorOptions('package-import'));
+            })
+            .finally(() => {
+              startupExamStarting = false;
+              setTimeout(() => deliverPostExamDiagnosticNotices(), 150);
             });
         } else if (initialCliOptions.exam) {
           if (resumable.resume) {
@@ -3216,19 +4063,28 @@ if (ensureAdministrator()) {
               if (!result || !result.ok) {
                 showHomeWindow();
                 if (result && result.error) {
-                  showErrorDialog('无法进入考试', result.error);
+                  showErrorDialog('无法进入考试', result.error, diagnosticErrorOptions('exam-start'));
                 }
               }
             })
             .catch((err) => {
               console.warn('[main] 命令行进入考试失败：', err && err.message ? err.message : err);
               showHomeWindow();
+            })
+            .finally(() => {
+              startupExamStarting = false;
+              setTimeout(() => deliverPostExamDiagnosticNotices(), 150);
             });
         } else if (resumable.resume) {
-          resumeExamFromSession(resumable.session).catch((err) => {
-            console.warn('[main] 重开考试会话失败：', err && err.message ? err.message : err);
-            showHomeWindow();
-          });
+          resumeExamFromSession(resumable.session)
+            .catch((err) => {
+              console.warn('[main] 重开考试会话失败：', err && err.message ? err.message : err);
+              showHomeWindow();
+            })
+            .finally(() => {
+              startupExamStarting = false;
+              setTimeout(() => deliverPostExamDiagnosticNotices(), 150);
+            });
         }
       })
       .catch((err) => {

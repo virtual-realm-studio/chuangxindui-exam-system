@@ -317,7 +317,7 @@ test.describe('主界面与设置页动效', () => {
     expect(emptyAnim).toEqual({ name: 'empty-in', duration: '0.15s' });
   });
 
-  test('8 个弹窗支持按钮/遮罩/Esc 关闭，快速开关 10 次无残留，animationend 缺失时兜底隐藏', async () => {
+  test('9 个弹窗支持按钮/遮罩/Esc 关闭，快速开关 10 次无残留，animationend 缺失时兜底隐藏', async () => {
     const goHome = async () => {
       if (await page.locator('#viewHome').isHidden()) {
         await page.click('#btnBack');
@@ -416,6 +416,16 @@ test.describe('主界面与设置页动效', () => {
         focusId: 'btnPreflightClose',
         closeBtn: '#btnPreflightClose',
         openerId: 'btnPreflight'
+      },
+      {
+        id: 'diagnosticBundleModal',
+        open: async () => {
+          await goSettings();
+          await page.click('#btnGenerateDiagnosticBundle');
+        },
+        focusId: 'includeScreenshot',
+        closeBtn: '#btnDiagnosticCancel',
+        openerId: 'btnGenerateDiagnosticBundle'
       }
     ];
 

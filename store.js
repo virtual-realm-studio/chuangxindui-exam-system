@@ -56,6 +56,32 @@ const PACKAGE_SETTINGS_WHITELIST = [
   'autoBackup',
   'backupLimit'
 ];
+// 诊断包设置白名单（共 23 个顶层字段，含 launchOnBoot）；新增设置默认不进入诊断包
+const DIAGNOSTIC_SETTINGS_WHITELIST = [
+  'theme',
+  'closeBehavior',
+  'uiScale',
+  'updateCheckMode',
+  'autoDownloadUpdate',
+  'notifications',
+  'trayAction',
+  'launchOnBoot',
+  'startMinimized',
+  'startMaximized',
+  'rememberWindow',
+  'examSort',
+  'examView',
+  'accentColor',
+  'compactMode',
+  'highContrast',
+  'skipExamConfirm',
+  'exitExamAction',
+  'autoBackup',
+  'backupLimit',
+  'patrolEnabled',
+  'keyboardLockEnabled',
+  'autoInstallOnQuit'
+];
 const PACKAGE_ERRORS = {
   damaged: '考试包文件不完整或已损坏，请联系组织者重新获取考试包。',
   mismatch: '考试包清单与配置不一致，请联系组织者重新获取考试包。',
@@ -456,6 +482,70 @@ function save(data) {
 function listExams() {
   const data = load();
   return [BUILTIN_EXAM, ...sortCustomExams(data.exams, data)];
+}
+
+// 诊断包只读快照：直接读取 data.json，不触发 backupBrokenFile/load 的副作用，
+// 只输出白名单设置与考试数量，不包含 exams 列表、窗口位置或路径。
+function getDiagnosticSettingsSnapshot() {
+  const file = dataFile();
+  const emptyCounts = { totalExams: 0, customExams: 0, builtinExams: 0 };
+  const safeDefaults = sanitizeSettings({});
+  const pickWhitelist = (source) => {
+    const cleaned = sanitizeSettings(source);
+    const result = {};
+    DIAGNOSTIC_SETTINGS_WHITELIST.forEach((key) => {
+      if (key === 'notifications') {
+        result.notifications = { ...cleaned.notifications };
+      } else if (cleaned[key] !== undefined) {
+        result[key] = cleaned[key];
+      }
+    });
+    return result;
+  };
+
+  let text;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      const customExams = 0;
+      return {
+        readStatus: 'ok',
+        settings: pickWhitelist(safeDefaults),
+        counts: { totalExams: customExams + 1, customExams, builtinExams: 1 }
+      };
+    }
+    return {
+      readStatus: 'unreadable',
+      settings: null,
+      counts: emptyCounts,
+      errorCode: err && err.code ? String(err.code) : 'read-error'
+    };
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    return { readStatus: 'corrupt', settings: null, counts: emptyCounts };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
+      (parsed.exams !== undefined && !Array.isArray(parsed.exams))) {
+    return { readStatus: 'corrupt', settings: null, counts: emptyCounts };
+  }
+
+  const rawExams = Array.isArray(parsed.exams) ? parsed.exams : [];
+  const customExams = rawExams.filter((raw) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+    const name = typeof raw.name === 'string' ? raw.name.trim() : '';
+    const url = typeof raw.url === 'string' ? raw.url.trim() : '';
+    return Boolean(name) && name.length <= 50 && isHttpUrl(url);
+  }).length;
+  return {
+    readStatus: 'ok',
+    settings: pickWhitelist(parsed),
+    counts: { totalExams: customExams + 1, customExams, builtinExams: 1 }
+  };
 }
 
 function getState() {
@@ -2101,12 +2191,17 @@ module.exports = {
   PACKAGE_FORMAT,
   PACKAGE_SCHEMA_VERSION,
   PACKAGE_SETTINGS_WHITELIST,
+  DIAGNOSTIC_SETTINGS_WHITELIST,
   PACKAGE_ERRORS,
   GROUP_MAX,
   NOTES_MAX,
   NOTIFICATION_KEYS,
   NOTIFICATION_DEFAULTS,
   getState,
+  getDiagnosticSettingsSnapshot,
+  auditLogFile,
+  runtimeLogFile,
+  dataDir,
   listExams,
   addExam,
   updateExam,

@@ -768,46 +768,75 @@ function createExamWindow(exam, options) {
     examLoadFailureActive = true;
     stopTopmostGuard(win);
 
-    dialog.showMessageBox(win, {
-      type: 'error',
-      title: APP_NAME,
-      message: '考试页面多次异常退出',
-      detail: [
-        `考试：${examName}`,
-        `地址：${examUrl}`,
-        `原因：${reason}`,
-        '',
-        '页面已连续异常，请点击“重新加载”继续考试，或“退出考试”。'
-      ].join('\n'),
-      buttons: ['重新加载', '退出考试'],
-      defaultId: 0,
-      cancelId: 1,
-      noLink: true
-    }).then((result) => {
-      rendererCrashDialogOpen = false;
-      if (win.isDestroyed()) {
+    const promptCrashDialog = () => {
+      if (closingWindow || win.isDestroyed()) {
+        rendererCrashDialogOpen = false;
         return;
       }
-      if (result && result.response === 0) {
-        rendererCrashCount = 0;
-        emitEvent('exam-reload-retry', { source: 'crash-dialog' });
-        win.loadURL(examUrl).then(() => {
-          if (win.isDestroyed()) {
+      dialog.showMessageBox(win, {
+        type: 'error',
+        title: APP_NAME,
+        message: '考试页面多次异常退出',
+        detail: [
+          `考试：${examName}`,
+          `地址：${examUrl}`,
+          `原因：${reason}`,
+          '',
+          '页面已连续异常，请点击“重新加载”继续考试，或“退出考试”；也可生成诊断包反馈给组织者。'
+        ].join('\n'),
+        buttons: ['重新加载', '生成诊断包…', '退出考试'],
+        defaultId: 0,
+        cancelId: 2,
+        noLink: true
+      }).then(async (result) => {
+        if (closingWindow || win.isDestroyed()) {
+          rendererCrashDialogOpen = false;
+          return;
+        }
+        const response = result && typeof result.response === 'number' ? result.response : 2;
+        if (response === 1) {
+          if (typeof opts.onGenerateDiagnostic === 'function') {
+            try {
+              await opts.onGenerateDiagnostic({
+                trigger: 'exam-crash',
+                errorCode: 'renderer-crash',
+                win
+              });
+            } catch (err) {
+              console.warn('[exam-window] 生成诊断包流程失败：', err && err.message ? err.message : err);
+            }
+          }
+          if (closingWindow || win.isDestroyed()) {
+            rendererCrashDialogOpen = false;
             return;
           }
-          examLoadFailureActive = false;
-          if (win.isFullScreen()) {
-            startTopmostGuard(win);
-          }
-        }).catch((err) => {
-          console.warn('[exam-window] 崩溃后手动重试加载失败:', err && err.message);
-        });
-      } else {
-        win.close();
-      }
-    }).catch(() => {
-      rendererCrashDialogOpen = false;
-    });
+          // 生成完成/取消/失败后回到同一个崩溃对话框
+          promptCrashDialog();
+          return;
+        }
+        rendererCrashDialogOpen = false;
+        if (response === 0) {
+          rendererCrashCount = 0;
+          emitEvent('exam-reload-retry', { source: 'crash-dialog' });
+          win.loadURL(examUrl).then(() => {
+            if (win.isDestroyed()) {
+              return;
+            }
+            examLoadFailureActive = false;
+            if (win.isFullScreen()) {
+              startTopmostGuard(win);
+            }
+          }).catch((err) => {
+            console.warn('[exam-window] 崩溃后手动重试加载失败:', err && err.message);
+          });
+        } else {
+          win.close();
+        }
+      }).catch(() => {
+        rendererCrashDialogOpen = false;
+      });
+    };
+    promptCrashDialog();
   });
 
   // 考试中禁止任何新窗口
@@ -855,46 +884,74 @@ function createExamWindow(exam, options) {
     emitEvent('exam-load-failed', { errorDesc, errorCode });
     const hint = describeNetworkError(`${errorDesc} ${errorCode}`);
 
-    dialog.showMessageBox(win, {
-      type: 'error',
-      title: APP_NAME,
-      message: '网页加载失败',
-      detail: [
-        `考试：${examName}`,
-        `地址：${examUrl}`,
-        `错误：${errorDesc}（${errorCode}）`,
-        '',
-        `排查建议：${hint.message}`
-      ].join('\n'),
-      buttons: ['重试', '退出考试'],
-      defaultId: 0,
-      cancelId: 1,
-      noLink: true
-    }).then((result) => {
-      loadFailureDialogOpen = false;
-      if (win.isDestroyed()) {
+    const promptFailureDialog = () => {
+      if (closingWindow || win.isDestroyed()) {
+        loadFailureDialogOpen = false;
         return;
       }
-      if (result.response === 0) {
-        emitEvent('exam-reload-retry', { source: 'load-dialog' });
-        // 重试成功后恢复巡检；失败时保持抑制，交给下一次 promptLoadFailure
-        win.loadURL(examUrl).then(() => {
-          if (win.isDestroyed()) {
+      dialog.showMessageBox(win, {
+        type: 'error',
+        title: APP_NAME,
+        message: '网页加载失败',
+        detail: [
+          `考试：${examName}`,
+          `地址：${examUrl}`,
+          `错误：${errorDesc}（${errorCode}）`,
+          '',
+          `排查建议：${hint.message}`
+        ].join('\n'),
+        buttons: ['重试', '生成诊断包…', '退出考试'],
+        defaultId: 0,
+        cancelId: 2,
+        noLink: true
+      }).then(async (result) => {
+        if (closingWindow || win.isDestroyed()) {
+          loadFailureDialogOpen = false;
+          return;
+        }
+        const response = result && typeof result.response === 'number' ? result.response : 2;
+        if (response === 1) {
+          if (typeof opts.onGenerateDiagnostic === 'function') {
+            try {
+              await opts.onGenerateDiagnostic({
+                trigger: 'exam-error',
+                errorCode: 'load-failed',
+                win
+              });
+            } catch (err) {
+              console.warn('[exam-window] 生成诊断包流程失败：', err && err.message ? err.message : err);
+            }
+          }
+          if (closingWindow || win.isDestroyed()) {
+            loadFailureDialogOpen = false;
             return;
           }
-          examLoadFailureActive = false;
-          if (win.isFullScreen()) {
-            startTopmostGuard(win);
-          }
-        }).catch((err) => {
-          console.warn('[exam-window] 重试加载失败:', err && err.message);
-        });
-      } else {
-        win.close();
-      }
-    }).catch(() => {
-      loadFailureDialogOpen = false;
-    });
+          promptFailureDialog();
+          return;
+        }
+        loadFailureDialogOpen = false;
+        if (response === 0) {
+          emitEvent('exam-reload-retry', { source: 'load-dialog' });
+          // 重试成功后恢复巡检；失败时保持抑制，交给下一次 promptLoadFailure
+          win.loadURL(examUrl).then(() => {
+            if (win.isDestroyed()) {
+              return;
+            }
+            examLoadFailureActive = false;
+            if (win.isFullScreen()) {
+              startTopmostGuard(win);
+            }
+          }).catch((err) => {
+            console.warn('[exam-window] 重试加载失败:', err && err.message);
+          });
+        } else {
+          win.close();
+        }
+      }).catch(() => {
+        loadFailureDialogOpen = false;
+      });
+    };
+    promptFailureDialog();
   }
 
   webContents.on('did-fail-load', (_event, errorCode, errorDesc, _validatedURL, isMainFrame) => {

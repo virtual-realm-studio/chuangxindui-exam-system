@@ -41,6 +41,9 @@ contextBridge.exposeInMainWorld('homeAPI', {
   listAuditLogs: (limit) => ipcRenderer.invoke('home:list-audit-logs', limit),
   listRuntimeLogs: (limit, category) => ipcRenderer.invoke('home:list-runtime-logs', limit, category),
   exportDiagnostics: () => ipcRenderer.invoke('home:export-diagnostics'),
+  generateDiagnosticBundle: (payload) => ipcRenderer.invoke('home:generate-diagnostic-bundle', payload),
+  cancelDiagnosticBundle: () => ipcRenderer.invoke('home:cancel-diagnostic-bundle'),
+  setDiagnosticModalVisible: (visible) => ipcRenderer.invoke('home:set-diagnostic-modal-visible', visible),
   resetSettings: () => ipcRenderer.invoke('home:reset-settings'),
   exportProfile: () => ipcRenderer.invoke('home:export-profile'),
   importProfile: () => ipcRenderer.invoke('home:import-profile'),
@@ -81,5 +84,25 @@ contextBridge.exposeInMainWorld('homeAPI', {
     const l = (_e, payload) => cb(payload);
     ipcRenderer.on('home:exam-package-progress', l);
     return () => ipcRenderer.removeListener('home:exam-package-progress', l);
+  },
+  onDiagnosticBundleProgress: (cb) => {
+    const l = (_e, payload) => cb(payload);
+    ipcRenderer.on('home:diagnostic-bundle-progress', l);
+    return () => ipcRenderer.removeListener('home:diagnostic-bundle-progress', l);
+  },
+  onOpenDiagnosticBundle: (cb) => {
+    const l = (_e, payload) => cb(payload);
+    ipcRenderer.on('home:open-diagnostic-bundle', l);
+    return () => ipcRenderer.removeListener('home:open-diagnostic-bundle', l);
+  },
+  onDiagnosticNotice: (cb) => {
+    const l = (_e, payload) => cb(payload);
+    ipcRenderer.on('home:diagnostic-notice', l);
+    return () => ipcRenderer.removeListener('home:diagnostic-notice', l);
+  },
+  onClearDiagnosticNotice: (cb) => {
+    const l = () => cb();
+    ipcRenderer.on('home:clear-diagnostic-notice', l);
+    return () => ipcRenderer.removeListener('home:clear-diagnostic-notice', l);
   }
 });

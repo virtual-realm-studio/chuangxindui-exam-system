@@ -2236,3 +2236,117 @@ html[data-density="compact"] .settings-group {
   font-weight: 650;
   word-break: break-all;
 }
+
+/* =========================================================
+   诊断包 / 崩溃提示条
+   ========================================================= */
+
+.diagnostic-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--accent, #3b82f6) 38%, transparent);
+  border-radius: var(--radius-md, 12px);
+  background: color-mix(in srgb, var(--accent, #3b82f6) 10%, var(--surface, #fff));
+  color: var(--text, inherit);
+}
+
+.diagnostic-notice[hidden] {
+  display: none;
+}
+
+.diagnostic-notice-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 280px;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.diagnostic-notice-text strong {
+  font-size: 13.5px;
+  font-weight: 650;
+}
+
+.diagnostic-notice-text span {
+  color: var(--text-muted);
+}
+
+.diagnostic-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.diagnostic-section {
+  margin: 12px 0;
+}
+
+.diagnostic-section h4 {
+  margin: 0 0 6px;
+  font-size: 13.5px;
+  font-weight: 650;
+}
+
+.diagnostic-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--text-muted);
+}
+
+.diagnostic-list li + li {
+  margin-top: 2px;
+}
+
+.diagnostic-screenshot-field {
+  margin-top: 14px;
+  padding: 12px;
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.25));
+  border-radius: var(--radius-md, 12px);
+}
+
+.diagnostic-risk-hint {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm, 8px);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-muted);
+  background: var(--surface-alt, rgba(127, 127, 127, 0.08));
+}
+
+.diagnostic-risk-hint.is-active {
+  color: var(--danger, #dc2626);
+  background: color-mix(in srgb, var(--danger, #dc2626) 10%, transparent);
+  font-weight: 600;
+}
+
+.diagnostic-risk-detail {
+  margin: 0 0 14px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--text-muted);
+}
+
+.diagnostic-success-detail {
+  white-space: pre-line;
+  word-break: break-word;
+}
+
+.diagnostic-warning {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm, 8px);
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--danger, #dc2626);
+  background: color-mix(in srgb, var(--danger, #dc2626) 10%, transparent);
+}

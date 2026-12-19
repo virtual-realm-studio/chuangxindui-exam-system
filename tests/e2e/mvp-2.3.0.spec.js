@@ -852,7 +852,7 @@ test.describe('2.3.0 客户端 MVP', () => {
       }
     });
 
-    await pushMessageResponses(app, [0, 1]);
+    await pushMessageResponses(app, [0, 2]);
     await page.locator('[aria-label="进入考试 加载失败考试"]').dispatchEvent('click');
     await expect
       .poll(async () => (await getDialogs(app)).some((dialog) => dialog.message === '网页加载失败'), {
@@ -861,7 +861,7 @@ test.describe('2.3.0 客户端 MVP', () => {
       .toBe(true);
     const failed = (await getDialogs(app)).find((dialog) => dialog.message === '网页加载失败');
     expect(failed.detail).toContain('排查建议：连接被拒绝');
-    expect(failed.buttons).toEqual(['重试', '退出考试']);
+    expect(failed.buttons).toEqual(['重试', '生成诊断包…', '退出考试']);
     await expect.poll(async () => (await examStates()).length).toBe(0);
     expect(readAudit().some((entry) => entry.event === 'exam-load-failed')).toBe(true);
     expect(readAudit().some((entry) => entry.event === 'exam-reload-retry')).toBe(true);

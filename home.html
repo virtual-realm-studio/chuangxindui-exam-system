@@ -34,6 +34,16 @@
     </header>
 
     <main class="app-main">
+      <div class="diagnostic-notice" id="diagnosticNotice" role="status" hidden>
+        <div class="diagnostic-notice-text">
+          <strong id="diagnosticNoticeTitle"></strong>
+          <span id="diagnosticNoticeDetail"></span>
+        </div>
+        <div class="diagnostic-notice-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="btnDiagnosticNoticeGenerate">生成诊断包…</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btnDiagnosticNoticeIgnore">忽略</button>
+        </div>
+      </div>
       <section class="view" id="viewHome" aria-label="主界面">
         <div class="fatal-banner" id="fatalBanner" hidden>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true">
@@ -554,12 +564,13 @@
             <section class="setting-card">
               <div class="setting-meta">
                 <h3>日志与诊断</h3>
-                <p>查看进入/退出考试、导入导出、防作弊设置修改等操作日志，或导出诊断信息便于排查问题。</p>
+                <p>查看操作日志，或生成脱敏诊断包（zip）反馈给组织者排查问题（生成前展示隐私说明与收集范围）。诊断包只保存在本地，不会自动上传；不包含考试答案与题目内容。</p>
               </div>
               <div class="setting-control setting-control-stack">
                 <div class="setting-button-row">
+                  <button type="button" class="btn btn-primary" id="btnGenerateDiagnosticBundle">生成诊断包</button>
                   <button type="button" class="btn btn-secondary" id="btnOpenAuditLogs">查看操作日志</button>
-                  <button type="button" class="btn btn-secondary" id="btnExportDiagnostics">导出诊断信息</button>
+                  <button type="button" class="btn btn-secondary" id="btnExportDiagnostics">导出文本诊断（旧版）</button>
                 </div>
               </div>
             </section>
@@ -815,6 +826,108 @@
         <p class="package-detail" id="packageExportSuccessDetail"></p>
         <div class="modal-foot">
           <button type="button" class="btn btn-primary" id="btnPackageExportSuccessClose">关闭</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-layer" id="diagnosticBundleModal" hidden>
+    <div class="modal-backdrop" data-close="diagnostic-bundle"></div>
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="diagnosticBundleTitle">
+      <div class="modal-head">
+        <h3 class="modal-title" id="diagnosticBundleTitle">生成诊断包</h3>
+        <button type="button" class="icon-btn" data-close="diagnostic-bundle" aria-label="关闭" title="关闭">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true">
+            <path d="M6 6l12 12"></path>
+            <path d="M18 6L6 18"></path>
+          </svg>
+        </button>
+      </div>
+
+      <div id="diagnosticBundleFormView">
+        <p class="backup-desc">诊断包用于把问题现象与本机日志反馈给组织者排查。生成前请确认以下收集范围与隐私说明。诊断包只保存在你选择的本地位置，不会自动上传或自动发送给任何人。</p>
+        <div class="diagnostic-section">
+          <h4>收集内容</h4>
+          <ul class="diagnostic-list">
+            <li>基础环境：操作系统版本与位数、内存、磁盘剩余空间、显示分辨率与缩放、网络在线状态、应用与组件版本、更新通道与更新检测配置；</li>
+            <li>最近 24 小时日志：操作日志、更新与启动日志、考试包引导日志（仅本机存在时）；单包日志合计上限 5 MB，超出时按时间保留最新记录并在清单中标记；</li>
+            <li>脱敏后的设置：外观、行为、通知、防作弊、更新、备份等设置项；</li>
+            <li>会话元数据：最近一次考试的 URL（去除查询串/锚点/凭据）、名称、开始/更新时间与退出状态；</li>
+            <li>可选截图：仅在你勾选并经二次风险确认后截取当前应用窗口；考试窗口内生成时只截当前考试窗口，不抓全屏、副屏或其他应用。</li>
+          </ul>
+        </div>
+        <div class="diagnostic-section">
+          <h4>明确不收集</h4>
+          <ul class="diagnostic-list">
+            <li>考试答案、题库、剩余时间、成绩/证书；</li>
+            <li>考试页面内容、DOM、localStorage / sessionStorage / IndexedDB、Cookie 或浏览器缓存；</li>
+            <li>账号密码、令牌、API Key、私钥、凭据；</li>
+            <li>原始 data.json、考试列表内容、备份、更新缓存、其他应用数据。</li>
+          </ul>
+        </div>
+        <div class="diagnostic-section">
+          <h4>脱敏说明</h4>
+          <ul class="diagnostic-list">
+            <li>用户名、计算机名、IP 地址、MAC 地址、用户目录路径替换为占位符（&lt;USER&gt;、&lt;COMPUTERNAME&gt;、&lt;IP&gt;、&lt;MAC&gt;、&lt;USER_HOME&gt;）；</li>
+            <li>令牌、密码、凭据与 URL 中的敏感部分一律移除；</li>
+            <li>保留排障所需的版本号、错误码、时间线、事件名与模块名。</li>
+          </ul>
+        </div>
+        <div class="diagnostic-section">
+          <h4>上传与责任说明</h4>
+          <p class="package-hint">生成完成后请自行通过组织者指定的渠道发送诊断包；应用不会自动上传，也不会自动打开邮件或聊天工具。</p>
+          <p class="package-hint">诊断包内容未经第三方审查，发送前请自行确认内容可以提供给组织者。</p>
+        </div>
+        <div class="field diagnostic-screenshot-field">
+          <label class="switch-row" for="includeScreenshot">
+            <input type="checkbox" id="includeScreenshot" />
+            <span class="switch-track" aria-hidden="true"></span>
+            <span>附带当前应用窗口截图（可选）</span>
+          </label>
+          <p class="diagnostic-risk-hint" id="diagnosticScreenshotRisk">注意：截图可能包含题目、答案、个人信息或其他敏感内容；是否附带由你自行决定并承担风险。不勾选则不截取任何画面。</p>
+        </div>
+        <p class="form-error" id="diagnosticFormError" role="alert" hidden></p>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-secondary" id="btnDiagnosticCancel">取消</button>
+          <button type="button" class="btn btn-primary" id="btnDiagnosticSubmit">生成诊断包</button>
+        </div>
+      </div>
+
+      <div id="diagnosticRiskView" hidden>
+        <p class="confirm-desc">截图可能包含题目、答案或个人信息</p>
+        <p class="diagnostic-risk-detail">将只截取当前窗口（考试窗口内生成时只截当前考试窗口，不抓全屏/副屏/其他应用）并写入诊断包。是否附带截图由你自行决定并承担风险。</p>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-secondary" id="btnDiagnosticRiskCancel">取消</button>
+          <button type="button" class="btn btn-primary" id="btnDiagnosticRiskConfirm">我已知晓，附带截图继续</button>
+        </div>
+      </div>
+
+      <div id="diagnosticBundleProgressView" hidden>
+        <p class="package-stage" id="diagnosticStage">正在准备环境信息…</p>
+        <div class="package-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="diagnosticProgress">
+          <div class="package-progress-bar" id="diagnosticBar"></div>
+        </div>
+        <p class="package-detail" id="diagnosticDetail"></p>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-secondary" id="btnDiagnosticAbort">取消生成</button>
+        </div>
+      </div>
+
+      <div id="diagnosticBundleSuccessView" hidden>
+        <p class="confirm-desc">诊断包已生成：<span class="package-success-name" id="diagnosticSuccessName"></span></p>
+        <p class="package-detail diagnostic-success-detail" id="diagnosticSuccessDetail"></p>
+        <p class="diagnostic-warning" id="diagnosticSuccessWarning" hidden></p>
+        <p class="package-hint">请手动发送给组织者；应用不会自动上传。</p>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-primary" id="btnDiagnosticSuccessClose">关闭</button>
+        </div>
+      </div>
+
+      <div id="diagnosticBundleFailureView" hidden>
+        <p class="form-error" id="diagnosticFailureMessage" role="alert"></p>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-secondary" id="btnDiagnosticFailureClose">关闭</button>
+          <button type="button" class="btn btn-primary" id="btnDiagnosticFailureRetry">重试</button>
         </div>
       </div>
     </div>

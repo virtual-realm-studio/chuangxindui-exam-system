@@ -182,6 +182,71 @@ function markExitCode(code, options) {
   return writeSessionFile(record);
 }
 
+// 只读会话快照：不清理过期/损坏文件、不写入 session.json；供诊断包使用
+function readSessionSnapshot(options) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const now = Number.isFinite(opts.now) ? Math.round(opts.now) : Date.now();
+  const ttl = Number.isFinite(opts.ttlMs) ? Math.max(0, opts.ttlMs) : SESSION_TTL_MS;
+  const file = sessionFile();
+  const empty = {
+    present: false,
+    status: 'missing',
+    version: null,
+    examId: '',
+    name: '',
+    url: '',
+    startedAt: 0,
+    updatedAt: 0,
+    ageMs: 0,
+    ttlMs: ttl,
+    expired: false,
+    resumable: false,
+    exitState: 'none',
+    exitCodeHashPresent: false
+  };
+
+  let text;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return empty;
+    }
+    return { ...empty, status: 'unreadable', errorCode: err && err.code ? String(err.code) : 'read-error' };
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    return { ...empty, present: true, status: 'corrupt' };
+  }
+  const record = normalizeSession(parsed);
+  if (!record) {
+    return { ...empty, present: true, status: 'corrupt', version: parsed && typeof parsed === 'object' ? parsed.version : null };
+  }
+
+  const ageMs = now - record.updatedAt;
+  const expired = ageMs > ttl || ageMs < -ttl;
+  const activeHash = hashExitCode(EXIT_STATE_ACTIVE);
+  return {
+    present: true,
+    status: expired ? 'expired' : 'active',
+    version: record.version,
+    examId: record.examId,
+    name: record.name,
+    url: record.url,
+    startedAt: record.startedAt,
+    updatedAt: record.updatedAt,
+    ageMs: Math.max(0, ageMs),
+    ttlMs: ttl,
+    expired,
+    resumable: !expired,
+    exitState: record.exitCodeHash === activeHash ? 'active' : 'recorded',
+    exitCodeHashPresent: true
+  };
+}
+
 // 判断是否存在 24 小时内可重开的会话；过期或损坏的会话会被清理
 function peekResumable(options) {
   const opts = options && typeof options === 'object' ? options : {};
@@ -227,5 +292,6 @@ module.exports = {
   clearSession,
   touchSession,
   markExitCode,
+  readSessionSnapshot,
   peekResumable
 };
