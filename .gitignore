@@ -1,5 +1,7 @@
 # Trae 上传的附件
 .uploads/
+# 临时附件目录（截图等临时上传内容），不纳入仓库
+.attachments/
 
 # Logs
 logs
