@@ -3978,6 +3978,7 @@
         if (res && res.ok === false) {
           throw new Error('save-failed');
         }
+        state.examOrder = res && Array.isArray(res.examOrder) ? res.examOrder.slice() : ids.slice();
         announce('已调整考试顺序');
       })
       .catch(function () {
@@ -4033,7 +4034,8 @@
       })
       .filter(Boolean);
 
-    state.exams = builtin.concat(reordered);
+    state.examOrder = ids.slice();
+    state.exams = builtin.concat(sortCustomExamsForState(reordered));
     renderExams('drop');
     saveExamOrder(ids);
   }

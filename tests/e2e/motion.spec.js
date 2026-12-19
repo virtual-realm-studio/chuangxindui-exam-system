@@ -652,7 +652,7 @@ test.describe('主界面与设置页动效', () => {
     expect(state).toEqual({ enterCount: 0, animCount: 0, minOpacity: 1 });
   });
 
-  test.fixme('拖拽排序后切换收藏应保留拖拽顺序并与已保存状态一致（已知缺陷，待修复后启用）', async () => {
+  test('拖拽排序后切换收藏应保留拖拽顺序并与已保存状态一致', async () => {
     const readUiIds = () =>
       page.evaluate(() => Array.from(document.querySelectorAll('.exam-card')).map((card) => card.dataset.id));
     const readStoreIds = () =>
