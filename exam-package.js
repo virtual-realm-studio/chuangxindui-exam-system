@@ -823,9 +823,10 @@ function Test-SafeRelativePath([string]$RelativePath) {
 
 function Resolve-PackageFile([string]$RelativePath) {
   if (-not (Test-SafeRelativePath $RelativePath)) { throw $script:ErrDamaged }
-  $native = $RelativePath -replace '/', '\\'
+  $separator = [string][System.IO.Path]::DirectorySeparatorChar
+  $native = $RelativePath -replace '/', $separator
   $full = [System.IO.Path]::GetFullPath((Join-Path $script:PackageRoot $native))
-  $prefix = $script:PackageRoot.TrimEnd('\\') + '\\'
+  $prefix = $script:PackageRoot.TrimEnd($separator) + $separator
   if (-not $full.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
     throw $script:ErrDamaged
   }
@@ -846,9 +847,14 @@ function Get-RawTimeWindowInfo([string]$RawJson) {
   if ($start -notmatch $pattern -or $end -notmatch $pattern) { throw $script:ErrTimeWindow }
   $startValue = [DateTimeOffset]::MinValue
   $endValue = [DateTimeOffset]::MinValue
-  $okStart = [DateTimeOffset]::TryParse($start, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$startValue)
-  $okEnd = [DateTimeOffset]::TryParse($end, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$endValue)
-  if (-not $okStart -or -not $okEnd -or $endValue -le $startValue) { throw $script:ErrTimeWindow }
+  $parseOk = $true
+  try {
+    $startValue = [DateTimeOffset]::Parse($start, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None)
+    $endValue = [DateTimeOffset]::Parse($end, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None)
+  } catch {
+    $parseOk = $false
+  }
+  if (-not $parseOk -or $endValue -le $startValue) { throw $script:ErrTimeWindow }
   return @{ Start = $start; End = $end }
 }
 
@@ -895,7 +901,8 @@ function Test-PackageIntact {
   Assert-True (-not [string]::IsNullOrWhiteSpace([string]$installer.originalName)) $script:ErrFormat
   Assert-True ([string]$installer.version -eq $appVersion) $script:ErrFormat
   $installerSize = [long]0
-  Assert-True ([long]::TryParse([string]$installer.size, [ref]$installerSize) -and $installerSize -gt 0) $script:ErrFormat
+  try { $installerSize = [long]$installer.size } catch { throw $script:ErrFormat }
+  Assert-True ($installerSize -gt 0) $script:ErrFormat
   $installerSha256 = ([string]$installer.sha256).ToLowerInvariant()
   $installerSha512 = ([string]$installer.sha512).ToLowerInvariant()
   Assert-True ($installerSha256 -match '^[0-9a-f]{64}$') $script:ErrFormat

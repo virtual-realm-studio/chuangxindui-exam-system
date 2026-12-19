@@ -80,10 +80,12 @@ test('一键开考.cmd 为纯 ASCII 入口并正确调用 start-exam.ps1（含�
       'utf8'
     );
     const outFile = path.join(root, 'stub-out.txt');
-    const result = spawnSync('cmd.exe', ['/d', '/c', `"${path.join(dir, '一键开考.cmd')}"`], {
+    const cmdPath = path.join(dir, '一键开考.cmd');
+    const result = spawnSync('cmd.exe', ['/d', '/s', '/c', `""${cmdPath}""`], {
       encoding: 'utf8',
       timeout: 30000,
       windowsHide: true,
+      windowsVerbatimArguments: true,
       env: { ...process.env, CXD_CMD_STUB_OUT: outFile }
     });
     expect(result.status).toBe(0);
