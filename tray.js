@@ -11,13 +11,15 @@ const MENU_SETTINGS = '设置';
 const MENU_QUIT = '退出并关闭';
 const MENU_FOCUS_EXAM = '返回考试';
 const MENU_EMERGENCY_EXIT = '组织者应急退出';
+const MENU_FOCUS_PRACTICE = '返回彩排';
+const MENU_END_PRACTICE = '结束彩排';
 
 // 创建托盘并返回控制句柄；图标创建失败直接抛给调用方处理
 function createTray(handlers) {
   const callbacks = handlers && typeof handlers === 'object' ? handlers : {};
 
   let tray = null;
-  let examMode = false;
+  let mode = 'normal';
   let destroyed = false;
   let currentNotification = null;
 
@@ -47,24 +49,33 @@ function createTray(handlers) {
     }
   }
 
-  // 考试中提供「返回考试」与需二次确认的「组织者应急退出」，不提供普通退出入口
+  // 考试 / 彩排中不提供普通退出入口；普通态保留原有菜单
   function buildMenu() {
     if (!tray || destroyed) {
       return;
     }
 
-    const template = examMode
-      ? [
-          { label: MENU_FOCUS_EXAM, click: () => invoke('focusExam') },
-          { type: 'separator' },
-          { label: MENU_EMERGENCY_EXIT, click: () => invoke('emergencyExit') }
-        ]
-      : [
-          { label: MENU_OPEN_APP, click: () => invoke('openApp') },
-          { label: MENU_SETTINGS, click: () => invoke('openSettings') },
-          { type: 'separator' },
-          { label: MENU_QUIT, click: () => invoke('quitApp') }
-        ];
+    let template;
+    if (mode === 'exam') {
+      template = [
+        { label: MENU_FOCUS_EXAM, click: () => invoke('focusExam') },
+        { type: 'separator' },
+        { label: MENU_EMERGENCY_EXIT, click: () => invoke('emergencyExit') }
+      ];
+    } else if (mode === 'practice') {
+      template = [
+        { label: MENU_FOCUS_PRACTICE, click: () => invoke('focusPractice') },
+        { type: 'separator' },
+        { label: MENU_END_PRACTICE, click: () => invoke('endPractice') }
+      ];
+    } else {
+      template = [
+        { label: MENU_OPEN_APP, click: () => invoke('openApp') },
+        { label: MENU_SETTINGS, click: () => invoke('openSettings') },
+        { type: 'separator' },
+        { label: MENU_QUIT, click: () => invoke('quitApp') }
+      ];
+    }
 
     tray.setContextMenu(Menu.buildFromTemplate(template));
   }
@@ -72,13 +83,17 @@ function createTray(handlers) {
   tray = new Tray(ICON_PATH);
   tray.setToolTip(`${APP_NAME} v${app.getVersion()}`);
 
-  // 托盘点击：考试中固定返回考试；否则按设置执行打开主界面 / 打开设置 / 无动作
+  // 托盘点击：考试中返回考试，彩排中返回彩排；否则按设置执行打开主界面 / 打开设置 / 无动作
   function handleActivate() {
     if (destroyed) {
       return;
     }
-    if (examMode) {
+    if (mode === 'exam') {
       invoke('focusExam');
+      return;
+    }
+    if (mode === 'practice') {
+      invoke('focusPractice');
       return;
     }
 
@@ -106,17 +121,36 @@ function createTray(handlers) {
 
   buildMenu();
 
-  // 重建菜单并记录状态；重复设置同一状态不做无谓重建
-  function setExamMode(flag) {
+  function setMode(nextMode) {
     if (destroyed) {
       return;
     }
-    const next = Boolean(flag);
-    if (next === examMode) {
+    if (nextMode === mode) {
       return;
     }
-    examMode = next;
+    mode = nextMode;
     buildMenu();
+  }
+
+  // 重建菜单并记录状态；重复设置同一状态不做无谓重建
+  function setExamMode(flag) {
+    if (flag) {
+      setMode('exam');
+      return;
+    }
+    if (mode === 'exam') {
+      setMode('normal');
+    }
+  }
+
+  function setPracticeMode(flag) {
+    if (flag) {
+      setMode('practice');
+      return;
+    }
+    if (mode === 'practice') {
+      setMode('normal');
+    }
   }
 
   function notify(body) {
@@ -186,7 +220,7 @@ function createTray(handlers) {
     }
   }
 
-  return { setExamMode, notify, destroy, activate: handleActivate };
+  return { setExamMode, setPracticeMode, notify, destroy, activate: handleActivate };
 }
 
 module.exports = { createTray };

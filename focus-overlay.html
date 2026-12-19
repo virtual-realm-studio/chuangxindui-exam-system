@@ -70,10 +70,29 @@
 </head>
 <body>
   <div class="wrap">
-    <span class="badge"><span class="dot"></span>专注模式</span>
-    <h1>考试进行中</h1>
-    <p>当前屏幕已被暂时遮挡，请回到考试所在屏幕继续作答。</p>
-    <p>如需离开考试，请联系现场组织者使用组织者应急退出。</p>
+    <span class="badge"><span class="dot"></span><span id="overlayBadge">专注模式</span></span>
+    <h1 id="overlayTitle">考试进行中</h1>
+    <p id="overlayDesc1">当前屏幕已被暂时遮挡，请回到考试所在屏幕继续作答。</p>
+    <p id="overlayDesc2">如需离开考试，请联系现场组织者使用组织者应急退出。</p>
   </div>
+  <script>
+    (function () {
+      try {
+        var params = new URLSearchParams(window.location.search);
+        if (params.get('mode') !== 'practice') {
+          return;
+        }
+        document.title = '设备彩排进行中';
+        var badge = document.getElementById('overlayBadge');
+        var title = document.getElementById('overlayTitle');
+        var desc1 = document.getElementById('overlayDesc1');
+        var desc2 = document.getElementById('overlayDesc2');
+        if (badge) badge.textContent = '专注模式 · 彩排';
+        if (title) title.textContent = '设备彩排进行中';
+        if (desc1) desc1.textContent = '当前屏幕已被暂时遮挡，请回到彩排所在屏幕继续操作。';
+        if (desc2) desc2.textContent = '如需结束彩排，请按 Ctrl+Alt+Shift+Q 或在托盘菜单选择「结束彩排」。';
+      } catch (err) {}
+    })();
+  </script>
 </body>
 </html>

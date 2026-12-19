@@ -729,6 +729,8 @@ test.describe('考试包数据层与导出模块', () => {
       const readme = zip.files.get('README.txt').toString('utf8');
       expect(readme).toContain('导出说明');
       expect(readme).toContain('建议进入时间段');
+      expect(readme).toContain('设备彩排');
+      expect(readme).toContain('不计成绩');
       expect(readme).toContain('AGPL');
       const verified = examPackage.verifyPackageFiles(zip.files, {
         directories: zip.directories,

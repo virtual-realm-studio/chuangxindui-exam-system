@@ -317,7 +317,7 @@ test.describe('主界面与设置页动效', () => {
     expect(emptyAnim).toEqual({ name: 'empty-in', duration: '0.15s' });
   });
 
-  test('9 个弹窗支持按钮/遮罩/Esc 关闭，快速开关 10 次无残留，animationend 缺失时兜底隐藏', async () => {
+  test('11 个弹窗支持按钮/遮罩/Esc 关闭，快速开关 10 次无残留，animationend 缺失时兜底隐藏', async () => {
     const goHome = async () => {
       if (await page.locator('#viewHome').isHidden()) {
         await page.click('#btnBack');
@@ -426,6 +426,54 @@ test.describe('主界面与设置页动效', () => {
         focusId: 'includeScreenshot',
         closeBtn: '#btnDiagnosticCancel',
         openerId: 'btnGenerateDiagnosticBundle'
+      },
+      {
+        id: 'practiceModal',
+        open: async () => {
+          await goHome();
+          await page.click('#btnPractice');
+        },
+        focusId: 'btnPracticeClose',
+        closeBtn: '#btnPracticeClose',
+        openerId: 'btnPractice'
+      },
+      {
+        id: 'practiceSummaryModal',
+        open: async () => {
+          await goHome();
+          await page.locator('#btnPractice').focus();
+          await app.evaluate(() =>
+            global.__examE2E.sendPracticeSummary({
+              status: 'completed',
+              reason: 'user',
+              examName: '彩排考试',
+              examUrl: 'https://practice.example.com/',
+              preflight: {
+                ok: true,
+                blocked: false,
+                warnings: 0,
+                items: [
+                  { id: 'os', status: 'ok' },
+                  { id: 'power', status: 'ok' },
+                  { id: 'display', status: 'ok' },
+                  { id: 'update', status: 'ok' },
+                  { id: 'connectivity', status: 'ok' },
+                  { id: 'time', status: 'ok' },
+                  { id: 'remote', status: 'ok' }
+                ]
+              },
+              policy: { patrolEnabled: true, keyboardLockEnabled: true },
+              pageLoadOk: true,
+              loadErrorDesc: '',
+              loadErrorCode: '',
+              pageLoadHint: '',
+              durationMs: 65000
+            })
+          );
+        },
+        focusId: 'btnPracticeSummaryDone',
+        closeBtn: '#btnPracticeSummaryDone',
+        openerId: 'btnPractice'
       }
     ];
 
@@ -871,9 +919,9 @@ test.describe('主界面与设置页动效', () => {
       });
 
     const initial = await snapshot();
-    expect(initial.groupCount).toBe(8);
+    expect(initial.groupCount).toBe(9);
     expect(initial.hiddenGroups).toBe(0);
-    expect(initial.visibleCards).toBe(17);
+    expect(initial.visibleCards).toBe(18);
 
     const labels = await page.evaluate(() =>
       Array.from(document.querySelectorAll('#viewSettings .switch-row')).map((row) =>
@@ -932,10 +980,10 @@ test.describe('主界面与设置页动效', () => {
         Math.abs(after.viewOffset - after.topbarBottom),
         `切换「${label}」后视图仍应紧贴顶栏`
       ).toBeLessThanOrEqual(1);
-      expect(after.groupCount).toBe(8);
+      expect(after.groupCount).toBe(9);
       expect(after.hiddenGroups, `切换「${label}」后设置分组不应被隐藏`).toBe(0);
       expect(after.collapsedGroups, `切换「${label}」后设置分组不应折叠`).toBe(0);
-      expect(after.visibleCards).toBe(17);
+      expect(after.visibleCards).toBe(18);
       expect(after.settingsEmptyHidden).toBe(true);
       if (label !== '紧凑布局' && label !== '高对比度') {
         expect(
@@ -966,10 +1014,10 @@ test.describe('主界面与设置页动效', () => {
     await page.waitForTimeout(300);
     const restored = await snapshot();
     expect(restored.winY).toBe(0);
-    expect(restored.groupCount).toBe(8);
+    expect(restored.groupCount).toBe(9);
     expect(restored.hiddenGroups).toBe(0);
     expect(restored.collapsedGroups).toBe(0);
-    expect(restored.visibleCards).toBe(17);
+    expect(restored.visibleCards).toBe(18);
     expect(restored.settingsEmptyHidden).toBe(true);
     expect(restored.leftoverAnimated).toBe(0);
     expect(pageErrors).toEqual([]);

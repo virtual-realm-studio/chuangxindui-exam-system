@@ -18,12 +18,13 @@ const os = require('os');
 const { spawnSync } = require('child_process');
 const store = require('./store');
 const shellSession = require('./session');
+const practiceStore = require('./practice-store');
 const preflight = require('./preflight');
 const { createExamWindow } = require('./exam-window');
 const { createTray } = require('./tray');
 const { scheduleUpdateCheck, checkForUpdatesNow, getUpdateStatus } = require('./updater');
 const updateWindow = require('./update-window');
-const { checkUrlReachable } = require('./net-diagnostics');
+const { checkUrlReachable, describeNetworkError } = require('./net-diagnostics');
 const { systemSound } = require('./system-sound');
 const examPackage = require('./exam-package');
 const diagnosticBundle = require('./diagnostic-bundle');
@@ -83,6 +84,19 @@ const PROFILE_IMPORT_BLOCKED_UPDATE_BODY = '正在更新，暂时无法导入配
 const PACKAGE_IMPORT_BLOCKED_EXAM_BODY = '考试进行中，无法导入考试包';
 const PACKAGE_IMPORT_BLOCKED_UPDATE_BODY = '正在更新，暂时无法导入考试包';
 const PACKAGE_FILE_FILTER = [{ name: '创新队考试包', extensions: ['zip'] }];
+
+// 练习模式（设备彩排）提示文案
+const PRACTICE_BLOCKED_BY_EXAM_BODY = '考试进行中，无法开始设备彩排';
+const PRACTICE_BLOCKS_EXAM_BODY = '彩排进行中，请先结束设备彩排';
+const PRACTICE_IMPORT_CONFIG_BLOCKED_BODY = '彩排进行中，无法导入考试配置';
+const PRACTICE_IMPORT_PROFILE_BLOCKED_BODY = '彩排进行中，无法导入配置方案';
+const PRACTICE_IMPORT_PACKAGE_BLOCKED_BODY = '彩排进行中，无法导入考试包';
+const PRACTICE_EXPORT_PACKAGE_BLOCKED_BODY = '彩排进行中，暂时无法导出考试包';
+const PRACTICE_UPDATE_BLOCKED_BODY = '彩排进行中，暂时无法检查更新';
+const PRACTICE_BUSY_UPDATE_BODY = '正在更新，暂时无法开始设备彩排';
+const PRACTICE_BUSY_PACKAGE_BODY = '正在处理考试包，暂时无法开始设备彩排';
+const PRACTICE_BUSY_PROFILE_BODY = '正在导入配置方案，暂时无法开始设备彩排';
+const PRACTICE_RECOVERED_TOAST_BODY = '上次设备彩排未正常结束，已清理临时数据';
 
 const WINDOW_BACKGROUNDS = {
   light: '#f3f5fa',
@@ -325,6 +339,13 @@ if (E2E_MODE && process.env.EXAM_DATA_DIR) {
 let homeWindow = null;
 let examWindow = null;
 let currentExam = null;
+let practiceWindow = null;
+let practiceExam = null;
+let practiceRuntime = null;
+let lastPracticeCheck = null;
+let pendingPracticeNotice = null;
+let practiceExitDialogOpen = false;
+let profileImportActive = false;
 let appTray = null;
 let isQuitting = false;
 let updateFlowActive = false;
@@ -355,8 +376,21 @@ function getHomeWindow() {
   return isUsable(homeWindow) ? homeWindow : null;
 }
 
-function getExamWindow() {
+function getFormalExamWindow() {
   return isUsable(examWindow) ? examWindow : null;
+}
+
+function getPracticeWindow() {
+  return isUsable(practiceWindow) ? practiceWindow : null;
+}
+
+// 同一时间最多一个考试窗口（正式或彩排）；调用方通过 isPracticeActive() 区分
+function getExamWindow() {
+  return getFormalExamWindow() || getPracticeWindow();
+}
+
+function isPracticeActive() {
+  return Boolean(getPracticeWindow()) || Boolean(practiceRuntime && !practiceRuntime.finalized);
 }
 
 /* =========================================================
@@ -538,6 +572,16 @@ function createHomeWindow(options) {
           });
         }, 120);
       }
+    }
+    if (pendingPracticeNotice) {
+      const notice = pendingPracticeNotice;
+      pendingPracticeNotice = null;
+      setTimeout(() => {
+        if (isQuitting) {
+          return;
+        }
+        sendToHome('home:practice-notice', { message: notice });
+      }, 120);
     }
     // 等 ready-to-show/show 完成后再判断主界面是否可见，避免误判为最小化启动
     setTimeout(() => {
@@ -748,6 +792,19 @@ function focusExam() {
   win.focus();
 }
 
+function focusPracticeWindow() {
+  const win = getPracticeWindow();
+  if (win) {
+    win.show();
+    win.focus();
+    return true;
+  }
+  if (!appTray) {
+    console.warn('[main] 托盘不可用，无法聚焦已有彩排窗口');
+  }
+  return false;
+}
+
 function openApp() {
   if (getExamWindow()) {
     focusExam();
@@ -777,8 +834,13 @@ function quitApp() {
   } catch (err) {
     // 退出状态写入失败不影响退出
   }
-  // 正常退出应用：清理壳会话，避免下次启动误判为异常退出
-  clearExamSession();
+  if (isPracticeActive()) {
+    // 练习结束或应用退出：先同步落盘 interrupted 与 practice-end，不触碰正式 session.json
+    finalizePracticeOnQuit();
+  } else {
+    // 正常退出应用：清理壳会话，避免下次启动误判为异常退出
+    clearExamSession();
+  }
 
   if (appTray) {
     appTray.destroy();
@@ -804,6 +866,8 @@ function createAppTray() {
       openSettings,
       quitApp,
       focusExam,
+      focusPractice: focusPracticeWindow,
+      endPractice: practiceExitFromTray,
       emergencyExit: emergencyExitFromTray,
       getClickAction: () => store.getTrayAction(),
       getNotifySilent: () => store.getNotifications().silent
@@ -1155,7 +1219,7 @@ async function runDiagnosticBundleTask(options) {
       errorCategory: opts.errorCategory,
       captureScreenshot: opts.includeScreenshot === true
         ? () => captureWindowPng(
-            captureTarget === 'exam' ? getExamWindow() : getHomeWindow(),
+            captureTarget === 'exam' ? getFormalExamWindow() : getHomeWindow(),
             captureTarget,
             controller.signal
           )
@@ -1291,7 +1355,7 @@ async function askScreenshotRiskOnExam(win) {
 // 考试窗口内原生诊断流程：隐私确认 →（可选）截图风险确认 → 保存对话框 → 生成 → 结果框
 async function runExamDiagnosticFlow(options) {
   const opts = options && typeof options === 'object' ? options : {};
-  let win = getExamWindow();
+  let win = getFormalExamWindow();
   if (!win) {
     return { cancelled: true };
   }
@@ -1346,7 +1410,7 @@ async function runExamDiagnosticFlow(options) {
     }
 
     for (;;) {
-      win = getExamWindow();
+      win = getFormalExamWindow();
       if (!win) {
         return { cancelled: true };
       }
@@ -1382,7 +1446,7 @@ async function runExamDiagnosticFlow(options) {
         failureMessage = err && err.message ? String(err.message) : diagnosticBundle.ERRORS.buildFailed;
       }
 
-      const currentWin = getExamWindow();
+      const currentWin = getFormalExamWindow();
       if (!currentWin) {
         return { cancelled: true };
       }
@@ -1588,7 +1652,7 @@ function stopSessionHeartbeat() {
 function startSessionHeartbeat() {
   stopSessionHeartbeat();
   sessionHeartbeatTimer = setInterval(() => {
-    if (!currentExam || !getExamWindow()) {
+    if (!currentExam || !getFormalExamWindow()) {
       stopSessionHeartbeat();
       return;
     }
@@ -1675,7 +1739,7 @@ async function runPreflightForExam(exam) {
 /* ---------- 组织者应急退出 ---------- */
 
 async function requestEmergencyExit() {
-  const exam = getExamWindow();
+  const exam = getFormalExamWindow();
   if (!exam || emergencyExitDialogOpen) {
     return false;
   }
@@ -1719,7 +1783,7 @@ function emergencyExitFromTray() {
       if (!confirmed) {
         return;
       }
-      const exam = getExamWindow();
+      const exam = getFormalExamWindow();
       if (exam) {
         exam.close();
       }
@@ -1778,6 +1842,568 @@ function onExamClosed() {
   }
 }
 
+/* =========================================================
+   练习模式（设备彩排）
+   ========================================================= */
+
+function clearPracticeSessionAndLog(context) {
+  return practiceStore
+    .clearPracticeSession()
+    .then((result) => {
+      if (result && result.errors && result.errors.length) {
+        try {
+          store.recordRuntimeLog('startup', 'practice-session-clear-failed', {
+            level: 'warn',
+            message: '清理练习会话数据失败',
+            detail: {
+              context: context || 'practice',
+              errors: result.errors.slice(0, 3)
+            }
+          });
+        } catch (err) {
+          // 日志写入失败不影响流程
+        }
+      }
+      return result;
+    })
+    .catch((err) => {
+      try {
+        store.recordRuntimeLog('startup', 'practice-session-clear-failed', {
+          level: 'warn',
+          message: '清理练习会话数据失败',
+          detail: {
+            context: context || 'practice',
+            errors: [err && err.code ? String(err.code) : 'clear-failed']
+          }
+        });
+      } catch (err2) {
+        // 忽略日志失败
+      }
+      return { ok: false, errors: ['clear-failed'] };
+    });
+}
+
+function updatePracticePageLoad(ok) {
+  try {
+    practiceStore.updatePageLoad({ ok: Boolean(ok), checkedAt: Date.now() });
+  } catch (err) {
+    console.warn('[main] 更新练习页面加载状态失败：', err && err.message ? err.message : err);
+  }
+}
+
+function notifyPracticeBlocked(body, reason, source) {
+  if (appTray) {
+    appTray.notify(body);
+  } else {
+    console.warn('[main] 托盘不可用，无法提示：' + body);
+  }
+  try {
+    store.recordRuntimeLog('startup', 'practice-blocked', {
+      level: 'warn',
+      message: body,
+      detail: { reason: reason || '', source: source || 'ui' }
+    });
+  } catch (err) {
+    // 忽略日志写入失败
+  }
+}
+
+async function runPracticeCheck(examId) {
+  const exam = store.listExams().find((item) => item.id === examId);
+  if (!exam) {
+    return { ok: false, error: '考试不存在' };
+  }
+  try {
+    const result = await runPreflightForExam(exam);
+    store.recordAudit('practice-check', {
+      examId: exam.id,
+      examName: exam.name,
+      blocked: result.blocked,
+      warnings: result.warnings,
+      items: result.items.map((item) => `${item.id}:${item.status}`)
+    });
+    lastPracticeCheck = {
+      examId: exam.id,
+      examName: exam.name,
+      checkedAt: result.checkedAt,
+      ok: result.ok,
+      blocked: result.blocked,
+      warnings: result.warnings,
+      items: result.items.map((item) => ({ id: item.id, status: item.status }))
+    };
+    return result;
+  } catch (err) {
+    return { ok: false, error: '检查失败，请重试' };
+  }
+}
+
+async function requestPracticeExit() {
+  const win = getPracticeWindow();
+  if (!win || practiceExitDialogOpen) {
+    return false;
+  }
+  practiceExitDialogOpen = true;
+  const info = (practiceRuntime && practiceRuntime.exam) || practiceExam || {};
+  try {
+    const choice = await dialog.showMessageBox(win, {
+      type: 'warning',
+      title: '结束设备彩排',
+      message: '确认结束设备彩排？',
+      detail: [
+        `考试：${info.name || APP_NAME}`,
+        '结束后将退出专注模式并清除本次彩排的临时页面数据，不会影响考试列表、设置、正式考试成绩与证书。'
+      ].join('\n'),
+      buttons: ['结束彩排', '继续彩排'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true
+    });
+    if (choice && choice.response === 0) {
+      if (practiceRuntime && !practiceRuntime.finalized) {
+        practiceRuntime.exitReason = 'user';
+      }
+      return true;
+    }
+    return false;
+  } catch (err) {
+    console.warn('[main] 结束设备彩排确认失败：', err && err.message ? err.message : err);
+    return false;
+  } finally {
+    practiceExitDialogOpen = false;
+  }
+}
+
+function practiceExitFromTray() {
+  const win = getPracticeWindow();
+  if (!win) {
+    return;
+  }
+  const run = async () => {
+    const confirmed = await requestPracticeExit();
+    if (!confirmed) {
+      return;
+    }
+    const current = getPracticeWindow();
+    if (current) {
+      current.close();
+    }
+  };
+  const execute = () => {
+    run().catch((err) => {
+      console.warn('[main] 托盘结束彩排失败：', err && err.message ? err.message : err);
+    });
+  };
+  if (typeof win.__cxdRunWithGuardPaused === 'function') {
+    win.__cxdRunWithGuardPaused(execute).catch(execute);
+  } else {
+    execute();
+  }
+}
+
+function onPracticeClosed() {
+  practiceWindow = null;
+  const runtime = practiceRuntime;
+  if (!runtime || runtime.finalized) {
+    if (appTray) {
+      appTray.setPracticeMode(false);
+    }
+    return;
+  }
+  runtime.finalized = true;
+  const exam = runtime.exam || practiceExam || {};
+  practiceExam = null;
+  const endedAt = Date.now();
+  const durationMs = Math.max(0, endedAt - runtime.startedAt);
+  const reason = runtime.exitReason || 'user';
+  const pageLoadOk = runtime.pageLoadOk === true;
+  let status = 'completed';
+  if (reason === 'app-quit') {
+    status = 'interrupted';
+  } else if (reason === 'page-load-failed' || reason === 'page-crash' || !pageLoadOk) {
+    status = 'failed';
+  }
+  try {
+    practiceStore.finishPractice({
+      endedAt,
+      durationMs,
+      status,
+      pageLoadOk,
+      pageLoadAt: runtime.pageLoadAt || endedAt
+    });
+  } catch (err) {
+    console.warn('[main] 写入练习摘要失败：', err && err.message ? err.message : err);
+  }
+  const clampedDuration = Math.min(durationMs, practiceStore.MAX_DURATION_MS);
+  try {
+    store.recordAudit('practice-end', {
+      examId: exam.id || '',
+      examName: exam.name || '',
+      reason,
+      durationMs: clampedDuration,
+      pageLoadOk
+    });
+  } catch (err) {
+    // 审计写入失败不影响结束流程
+  }
+  clearPracticeSessionAndLog('end');
+  if (appTray) {
+    appTray.setPracticeMode(false);
+  }
+  const summary = {
+    status,
+    reason,
+    examId: exam.id || '',
+    examName: exam.name || '',
+    examUrl: exam.url || '',
+    preflight: runtime.preflight
+      ? {
+          ok: runtime.preflight.ok === true,
+          blocked: runtime.preflight.blocked === true,
+          warnings: runtime.preflight.warnings || 0,
+          items: Array.isArray(runtime.preflight.items) ? runtime.preflight.items : []
+        }
+      : null,
+    policy: runtime.policy || { patrolEnabled: true, keyboardLockEnabled: true },
+    pageLoadOk,
+    loadErrorDesc: runtime.loadErrorDesc || '',
+    loadErrorCode: runtime.loadErrorCode || '',
+    pageLoadHint: pageLoadOk
+      ? ''
+      : describeNetworkError(`${runtime.loadErrorDesc || ''} ${runtime.loadErrorCode || ''}`).message,
+    durationMs: clampedDuration
+  };
+  practiceRuntime = null;
+  if (isQuitting) {
+    return;
+  }
+  showHomeWindow();
+  sendToHome('home:open-practice-summary', summary);
+}
+
+function finalizePracticeOnQuit() {
+  const runtime = practiceRuntime;
+  if (!runtime || runtime.finalized) {
+    return;
+  }
+  runtime.finalized = true;
+  runtime.exitReason = 'app-quit';
+  const exam = runtime.exam || practiceExam || {};
+  const endedAt = Date.now();
+  const durationMs = Math.max(0, endedAt - runtime.startedAt);
+  try {
+    practiceStore.finishPractice({
+      endedAt,
+      durationMs,
+      status: 'interrupted',
+      pageLoadOk: runtime.pageLoadOk === true,
+      pageLoadAt: endedAt
+    });
+  } catch (err) {
+    console.warn('[main] 应用退出写入练习摘要失败：', err && err.message ? err.message : err);
+  }
+  try {
+    store.recordAudit('practice-end', {
+      examId: exam.id || '',
+      examName: exam.name || '',
+      reason: 'app-quit',
+      durationMs: Math.min(durationMs, practiceStore.MAX_DURATION_MS),
+      pageLoadOk: runtime.pageLoadOk === true
+    });
+  } catch (err) {
+    // 审计写入失败不影响退出
+  }
+  clearPracticeSessionAndLog('app-quit');
+  practiceRuntime = null;
+  practiceExam = null;
+}
+
+async function startPractice(examId) {
+  if (isQuitting) {
+    return { ok: false, cancelled: true };
+  }
+  const exam = store.listExams().find((item) => item.id === examId);
+  if (!exam) {
+    return { ok: false, error: '考试不存在' };
+  }
+  if (getFormalExamWindow()) {
+    notifyPracticeBlocked(PRACTICE_BLOCKED_BY_EXAM_BODY, 'exam', 'ui');
+    focusExam();
+    return { ok: false, error: PRACTICE_BLOCKED_BY_EXAM_BODY };
+  }
+  if (getPracticeWindow()) {
+    focusPracticeWindow();
+    return { ok: true };
+  }
+  if (isPracticeActive()) {
+    return { ok: true };
+  }
+  if (updateFlowActive) {
+    updateWindow.focusWindow();
+    return { ok: false, error: PRACTICE_BUSY_UPDATE_BODY };
+  }
+  if (packageExportTask) {
+    return { ok: false, error: PRACTICE_BUSY_PACKAGE_BODY };
+  }
+  if (profileImportActive) {
+    return { ok: false, error: PRACTICE_BUSY_PROFILE_BODY };
+  }
+
+  const check = lastPracticeCheck;
+  if (!check || check.examId !== exam.id) {
+    return { ok: false, error: '请先完成设备彩排检查' };
+  }
+  if (check.blocked) {
+    return {
+      ok: false,
+      error: '存在阻断项：检测到远程控制或远程桌面，无法开始设备彩排。请关闭后重新检测。'
+    };
+  }
+
+  const policy = store.resolveExamPolicy(exam);
+  const notes = typeof exam.notes === 'string' ? exam.notes.trim() : '';
+  const detailLines = [
+    '本次彩排不会修改考试列表、设置、成绩与证书，也不占用正式考试会话。',
+    `将进入专注模式：全屏置顶巡检「${policy.patrolEnabled ? '已启用' : '已关闭（本次不演练）'}」；键盘锁定「${policy.keyboardLockEnabled ? '已启用' : '已关闭（本次不演练）'}」。`,
+    '会拦截 Alt+Tab、Win、Alt+F4、Ctrl+Esc、F12、任务栏与剪贴板复制粘贴；按 F11 切换全屏。',
+    '结束彩排：按 Ctrl+Alt+Shift+Q，或右键托盘图标选择「结束彩排」。',
+    'Ctrl+Alt+Del、Win+L 等系统保留组合键无法拦截，请严格遵守考试纪律。',
+    '考试页面使用临时会话，页面内显示的分数或证书仅供练习，关闭后自动丢弃，不计入正式成绩。'
+  ];
+  if (!policy.patrolEnabled || !policy.keyboardLockEnabled) {
+    detailLines.push('当前防作弊策略有项目已关闭，彩排不会模拟对应拦截；建议正式考试前在设置中开启。');
+  }
+  if (notes) {
+    detailLines.push('', `考前须知：${notes}`);
+  }
+  const homeWin = getHomeWindow();
+  const parent = homeWin && homeWin.isVisible() ? homeWin : null;
+  const dialogOptions = {
+    type: 'info',
+    title: '开始设备彩排',
+    message: `即将进入「${exam.name}」设备彩排（不计成绩）`,
+    detail: detailLines.join('\n'),
+    buttons: ['开始彩排', '取消'],
+    defaultId: 0,
+    cancelId: 1,
+    noLink: true
+  };
+  let choice;
+  try {
+    choice = parent
+      ? await dialog.showMessageBox(parent, dialogOptions)
+      : await dialog.showMessageBox(dialogOptions);
+  } catch (err) {
+    return { ok: false, error: '无法开始设备彩排' };
+  }
+  if (!choice || choice.response !== 0) {
+    return { ok: false, cancelled: true };
+  }
+
+  if (isQuitting) {
+    return { ok: false, cancelled: true };
+  }
+  if (getFormalExamWindow()) {
+    notifyPracticeBlocked(PRACTICE_BLOCKED_BY_EXAM_BODY, 'exam', 'ui');
+    focusExam();
+    return { ok: false, error: PRACTICE_BLOCKED_BY_EXAM_BODY };
+  }
+  if (updateFlowActive) {
+    updateWindow.focusWindow();
+    return { ok: false, error: PRACTICE_BUSY_UPDATE_BODY };
+  }
+  if (packageExportTask) {
+    return { ok: false, error: PRACTICE_BUSY_PACKAGE_BODY };
+  }
+  if (profileImportActive) {
+    return { ok: false, error: PRACTICE_BUSY_PROFILE_BODY };
+  }
+  if (getPracticeWindow()) {
+    focusPracticeWindow();
+    return { ok: true };
+  }
+
+  await clearPracticeSessionAndLog('before-start');
+
+  const startedAt = Date.now();
+  try {
+    const record = practiceStore.beginPractice({
+      exam,
+      policy,
+      preflight: check,
+      startedAt,
+      now: startedAt
+    });
+    if (!record) {
+      console.warn('[main] 写入 practice.json 失败，继续内存态彩排');
+    }
+  } catch (err) {
+    console.warn('[main] 写入 practice.json 失败：', err && err.message ? err.message : err);
+  }
+  store.recordAudit('practice-start', {
+    examId: exam.id,
+    examName: exam.name,
+    patrolEnabled: policy.patrolEnabled,
+    keyboardLockEnabled: policy.keyboardLockEnabled
+  });
+
+  const runtime = {
+    exam,
+    policy,
+    preflight: check,
+    startedAt,
+    pageLoadOk: false,
+    loadErrorDesc: '',
+    loadErrorCode: '',
+    exitReason: 'user',
+    finalized: false
+  };
+  practiceRuntime = runtime;
+
+  const home = getHomeWindow();
+  if (home) {
+    home.hide();
+  }
+  try {
+    const win = createExamWindow(exam, {
+      session: practiceStore.getPracticeSession(),
+      practiceMode: true,
+      patrolEnabled: policy.patrolEnabled,
+      keyboardLockEnabled: policy.keyboardLockEnabled,
+      isQuitting: () => isQuitting,
+      onEmergencyExit: () => requestPracticeExit(),
+      onPracticeExitReason: (reason) => {
+        if (practiceRuntime === runtime) {
+          runtime.exitReason = reason;
+          if (reason === 'page-load-failed' || reason === 'page-crash') {
+            runtime.pageLoadOk = false;
+            if (reason === 'page-crash' && !runtime.loadErrorDesc) {
+              runtime.loadErrorDesc = '页面多次异常退出';
+              runtime.loadErrorCode = 'RENDERER_CRASH';
+            }
+          }
+        }
+      },
+      getDisplays: E2E_MODE ? () => e2eDisplaysOverride || screen.getAllDisplays() : undefined,
+      onEvent: (event, detail) => {
+        const info = detail && typeof detail === 'object' ? detail : {};
+        if (event === 'practice-load-failed') {
+          runtime.pageLoadOk = false;
+          runtime.loadErrorDesc = info.errorDesc ? String(info.errorDesc) : '';
+          runtime.loadErrorCode = info.errorCode !== undefined ? String(info.errorCode) : '';
+          updatePracticePageLoad(false);
+        }
+        store.recordAudit(event, {
+          examId: exam.id,
+          examName: exam.name,
+          ...info
+        });
+      }
+    });
+    practiceWindow = win;
+    practiceExam = exam;
+    win.on('closed', onPracticeClosed);
+    win.webContents.on('did-finish-load', () => {
+      if (practiceRuntime !== runtime || runtime.finalized || win.isDestroyed()) {
+        return;
+      }
+      if (runtime.exitReason === 'page-load-failed' || runtime.exitReason === 'page-crash') {
+        return;
+      }
+      let loadedUrl = '';
+      try {
+        loadedUrl = win.webContents.getURL();
+      } catch (err) {
+        loadedUrl = '';
+      }
+      if (!/^https?:\/\//i.test(loadedUrl)) {
+        return;
+      }
+      runtime.pageLoadOk = true;
+      runtime.loadErrorDesc = '';
+      runtime.loadErrorCode = '';
+      runtime.pageLoadAt = Date.now();
+      updatePracticePageLoad(true);
+    });
+    if (appTray) {
+      appTray.setPracticeMode(true);
+    }
+    return { ok: true };
+  } catch (err) {
+    const message = err && err.message ? String(err.message) : String(err);
+    practiceWindow = null;
+    practiceExam = null;
+    if (practiceRuntime === runtime) {
+      runtime.finalized = true;
+    }
+    try {
+      practiceStore.finishPractice({
+        endedAt: Date.now(),
+        durationMs: 0,
+        status: 'failed',
+        pageLoadOk: false
+      });
+    } catch (err2) {
+      // 忽略清理写入失败
+    }
+    try {
+      store.recordAudit('practice-end', {
+        examId: exam.id,
+        examName: exam.name,
+        reason: 'page-crash',
+        durationMs: 0,
+        pageLoadOk: false
+      });
+    } catch (err2) {
+      // 忽略审计失败
+    }
+    clearPracticeSessionAndLog('create-failed');
+    if (practiceRuntime === runtime) {
+      practiceRuntime = null;
+    }
+    if (appTray) {
+      appTray.setPracticeMode(false);
+    }
+    showHomeWindow();
+    showErrorDialog('无法进入设备彩排', `无法开始设备彩排：${message}`);
+    return { ok: false, error: `无法开始设备彩排：${message}` };
+  }
+}
+
+async function clearPracticeDataWithConfirm() {
+  if (isPracticeActive()) {
+    return { ok: false, error: PRACTICE_BLOCKS_EXAM_BODY };
+  }
+  const hadRecord = Boolean(practiceStore.readRecord());
+  const parent = getHomeWindow();
+  const parentVisible = parent && parent.isVisible() ? parent : null;
+  const options = {
+    type: 'warning',
+    title: '清除彩排数据',
+    message: '确认清除本机保存的最近一次彩排记录与临时会话数据？',
+    detail: '此操作不会影响考试列表、设置、正式考试成绩、证书与操作日志。',
+    buttons: ['清除', '取消'],
+    defaultId: 1,
+    cancelId: 1,
+    noLink: true
+  };
+  let choice;
+  try {
+    choice = parentVisible
+      ? await dialog.showMessageBox(parentVisible, options)
+      : await dialog.showMessageBox(options);
+  } catch (err) {
+    return { ok: false, error: '无法清除彩排数据' };
+  }
+  if (!choice || choice.response !== 0) {
+    return { cancelled: true };
+  }
+  practiceStore.deleteRecord();
+  await clearPracticeSessionAndLog('clear-data');
+  store.recordAudit('practice-data-clear', hadRecord ? { hadRecord: true } : {});
+  lastPracticeCheck = null;
+  return { ok: true, hadRecord };
+}
+
 // 异常退出后 24 小时内重开原考试 URL 并恢复专注模式；不显示客户端恢复页、不读取页面状态
 async function resumeExamFromSession(record) {
   if (!record || !record.url) {
@@ -1821,7 +2447,12 @@ async function startExam(id, options) {
     return { ok: false, error: '考试不存在' };
   }
 
-  if (getExamWindow()) {
+  if (isPracticeActive()) {
+    focusPracticeWindow();
+    return { ok: false, error: PRACTICE_BLOCKS_EXAM_BODY };
+  }
+
+  if (getFormalExamWindow()) {
     focusExam();
     return { ok: true };
   }
@@ -1919,7 +2550,7 @@ async function startExam(id, options) {
     return { ok: false, error: '更新进行中，请稍后再试' };
   }
 
-  if (getExamWindow()) {
+  if (getFormalExamWindow()) {
     focusExam();
     return { ok: true };
   }
@@ -2145,9 +2776,18 @@ async function exportExamConfig(id) {
   return { ok: true, path: file };
 }
 
-// 导入前的统一拦截：考试进行中或更新进行中
+// 导入前的统一拦截：考试 / 彩排进行中或更新进行中
 function checkImportBlocked() {
-  if (getExamWindow()) {
+  if (isPracticeActive()) {
+    if (appTray) {
+      appTray.notify(PRACTICE_IMPORT_CONFIG_BLOCKED_BODY);
+    } else {
+      console.warn('[main] 托盘不可用，无法提示：' + PRACTICE_IMPORT_CONFIG_BLOCKED_BODY);
+    }
+    focusPracticeWindow();
+    return { ok: false, blocked: true, error: PRACTICE_IMPORT_CONFIG_BLOCKED_BODY };
+  }
+  if (getFormalExamWindow()) {
     if (appTray) {
       appTray.notify(IMPORT_EXAM_BLOCKED_BODY);
     }
@@ -2352,6 +2992,20 @@ async function exportProfileConfig() {
 
 // 导入考试配置方案：覆盖当前设置与自定义考试列表
 async function importProfileConfig() {
+  if (isPracticeActive()) {
+    notifyProfileImportBlocked(PRACTICE_IMPORT_PROFILE_BLOCKED_BODY, 'practice');
+    focusPracticeWindow();
+    return { ok: false, blocked: true, error: PRACTICE_IMPORT_PROFILE_BLOCKED_BODY };
+  }
+  profileImportActive = true;
+  try {
+    return await importProfileConfigInner();
+  } finally {
+    profileImportActive = false;
+  }
+}
+
+async function importProfileConfigInner() {
   const parent = getHomeWindow();
   const options = {
     title: '导入考试配置方案',
@@ -2440,6 +3094,9 @@ async function importProfileConfig() {
 async function exportExamPackageFromUi(payload) {
   if (packageExportTask) {
     return { ok: false, error: '已有考试包导出任务正在进行，请稍候' };
+  }
+  if (isPracticeActive()) {
+    return { ok: false, error: PRACTICE_EXPORT_PACKAGE_BLOCKED_BODY };
   }
   if (isDefaultAppLaunch() && !E2E_MODE && process.env.EXAM_ALLOW_PACKAGE_EXPORT_DEV !== '1') {
     return { ok: false, error: examPackage.EXPORT_ERRORS.dev };
@@ -2623,7 +3280,12 @@ async function importExamPackageFromCli(packagePath, options) {
   }
   const parsed = verified.config;
 
-  if (getExamWindow()) {
+  if (isPracticeActive()) {
+    notifyPackageImportBlocked(PRACTICE_IMPORT_PACKAGE_BLOCKED_BODY, 'practice', source);
+    focusPracticeWindow();
+    return { ok: false, blocked: true, error: PRACTICE_IMPORT_PACKAGE_BLOCKED_BODY };
+  }
+  if (getFormalExamWindow()) {
     notifyPackageImportBlocked(PACKAGE_IMPORT_BLOCKED_EXAM_BODY, 'exam', source);
     focusExam();
     return { ok: false, blocked: true, error: PACKAGE_IMPORT_BLOCKED_EXAM_BODY };
@@ -3299,6 +3961,10 @@ if (E2E_MODE) {
       e2eDisplaysOverride = Array.isArray(list) ? list.slice() : null;
     },
     requestEmergencyExit: () => requestEmergencyExit(),
+    requestPracticeExit: () => requestPracticeExit(),
+    practiceExitFromTray: () => practiceExitFromTray(),
+    sendPracticeSummary: (payload) => sendToHome('home:open-practice-summary', payload || {}),
+    getPracticeWindow: () => getPracticeWindow(),
     getSessionFile: () => shellSession.sessionFile()
   };
 }
@@ -3323,15 +3989,16 @@ function isAppWindowContents(contents) {
 }
 
 // 麦克风、摄像头、地理位置等权限全部放行；屏幕共享仍自动选择屏幕
-function configureSessionPermissions() {
-  const defaultSession = session.defaultSession;
-
-  defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => {
+function applySessionPermissions(targetSession) {
+  if (!targetSession) {
+    return;
+  }
+  targetSession.setPermissionRequestHandler((_contents, _permission, callback) => {
     callback(true);
   });
-  defaultSession.setPermissionCheckHandler(() => true);
-  defaultSession.setDevicePermissionHandler(() => true);
-  defaultSession.setDisplayMediaRequestHandler((request, callback) => {
+  targetSession.setPermissionCheckHandler(() => true);
+  targetSession.setDevicePermissionHandler(() => true);
+  targetSession.setDisplayMediaRequestHandler((request, callback) => {
     const requester = request.frame ? webContentsModule.fromFrame(request.frame) : null;
     if (!isAppWindowContents(requester)) {
       callback(null);
@@ -3348,6 +4015,16 @@ function configureSessionPermissions() {
       })
       .catch(() => callback(null));
   });
+}
+
+function configureSessionPermissions() {
+  applySessionPermissions(session.defaultSession);
+  try {
+    // 练习窗口使用独立内存会话，权限策略与正式会话保持一致
+    applySessionPermissions(practiceStore.getPracticeSession());
+  } catch (err) {
+    console.warn('[main] 配置练习会话权限失败：', err && err.message ? err.message : err);
+  }
 }
 
 /* =========================================================
@@ -3497,6 +4174,19 @@ function registerIpcHandlers() {
   });
 
   handleHome('home:start-exam', (_event, id) => startExam(id));
+
+  handleHome('home:run-practice-check', (_event, examId) => runPracticeCheck(examId));
+  handleHome('home:start-practice', (_event, examId) => startPractice(examId));
+  handleHome('home:get-practice-state', () => {
+    let record = null;
+    try {
+      record = practiceStore.readRecord();
+    } catch (err) {
+      record = null;
+    }
+    return { ok: true, record };
+  });
+  handleHome('home:clear-practice-data', () => clearPracticeDataWithConfirm());
 
   handleHome(
     'home:run-preflight',
@@ -3665,6 +4355,10 @@ function registerIpcHandlers() {
   handleHome(
     'home:check-updates',
     async () => {
+      if (isPracticeActive()) {
+        store.recordAudit('update-check', { status: 'blocked', remoteVersion: '' });
+        return { status: 'blocked', message: PRACTICE_UPDATE_BLOCKED_BODY };
+      }
       const result = await checkForUpdatesNow(buildUpdateOptions());
       store.recordAudit('update-check', {
         status: result && result.status ? result.status : 'unknown',
@@ -3713,7 +4407,7 @@ app.on('before-quit', () => {
 
 // 进程退出时若考试仍在进行，记录退出码哈希供下次启动判断异常退出
 process.on('exit', (code) => {
-  if (!currentExam || !getExamWindow()) {
+  if (isPracticeActive() || !currentExam || !getFormalExamWindow()) {
     return;
   }
   try {
@@ -3726,6 +4420,9 @@ process.on('exit', (code) => {
 // 关机 / 注销时系统直接结束会话：标记退出态，不拦截窗口关闭，避免阻止系统关机
 app.on('session-end', () => {
   isQuitting = true;
+  if (isPracticeActive()) {
+    finalizePracticeOnQuit();
+  }
   try {
     diagnosticState.markCleanExit();
   } catch (err) {
@@ -3734,6 +4431,9 @@ app.on('session-end', () => {
 });
 
 app.on('will-quit', () => {
+  if (isPracticeActive()) {
+    finalizePracticeOnQuit();
+  }
   try {
     diagnosticState.markCleanExit();
   } catch (err) {
@@ -3742,9 +4442,13 @@ app.on('will-quit', () => {
   if (appTray) {
     appTray.destroy();
   }
-  const exam = getExamWindow();
-  if (exam) {
-    exam.destroy();
+  const formal = getFormalExamWindow();
+  if (formal) {
+    formal.destroy();
+  }
+  const practice = getPracticeWindow();
+  if (practice) {
+    practice.destroy();
   }
 });
 
@@ -3778,7 +4482,21 @@ async function processSecondInstance(args) {
   const hasProfile = Boolean(cli.profile);
   const hasPackage = Boolean(cli.examPackage);
 
-  if (getExamWindow()) {
+  if (isPracticeActive()) {
+    if (hasPackage) {
+      notifyPackageImportBlocked(PRACTICE_IMPORT_PACKAGE_BLOCKED_BODY, 'practice', 'second-instance');
+    } else if (hasProfile) {
+      notifyProfileImportBlocked(PRACTICE_IMPORT_PROFILE_BLOCKED_BODY, 'practice');
+    } else if (file) {
+      notifyPracticeBlocked(PRACTICE_IMPORT_CONFIG_BLOCKED_BODY, 'practice', 'second-instance');
+    } else if (cli.exam) {
+      notifyPracticeBlocked(PRACTICE_BLOCKS_EXAM_BODY, 'practice', 'second-instance');
+    }
+    focusPracticeWindow();
+    return;
+  }
+
+  if (getFormalExamWindow()) {
     // 仅在确实携带配置文件时提示「无法导入」，避免快捷方式/普通重启被误报为导入失败
     if (hasPackage) {
       notifyPackageImportBlocked(PACKAGE_IMPORT_BLOCKED_EXAM_BODY, 'exam', 'second-instance');
@@ -4012,6 +4730,30 @@ if (ensureAdministrator()) {
             });
           }
         });
+        // 练习恢复：仅检查 practice.json 的 inProgress 标记，不改动正式 session.json
+        try {
+          const recovery = practiceStore.recoverInterrupted();
+          if (recovery && recovery.recovered && recovery.record) {
+            store.recordAudit('practice-recover', {
+              examName: recovery.record.lastExamName || '',
+              startedAt: recovery.record.startedAt || 0
+            });
+            store.recordRuntimeLog('startup', 'practice-recover', {
+              level: 'warn',
+              message: PRACTICE_RECOVERED_TOAST_BODY,
+              detail: {
+                examName: recovery.record.lastExamName || '',
+                startedAt: recovery.record.startedAt || 0,
+                writeFailed: recovery.writeFailed === true
+              }
+            });
+            pendingPracticeNotice = PRACTICE_RECOVERED_TOAST_BODY;
+            clearPracticeSessionAndLog('recover');
+          }
+        } catch (err) {
+          console.warn('[main] 恢复练习状态失败：', err && err.message ? err.message : err);
+        }
+
         // 壳会话：仅检查 24 小时内是否有未正常结束的考试，不读取任何页面状态
         const resumable = shellSession.peekResumable();
         if (resumable.reason === 'expired' && resumable.session) {

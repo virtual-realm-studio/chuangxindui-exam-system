@@ -38,6 +38,7 @@
       "exam-window.js",
       "focus-overlay.html",
       "session.js",
+      "practice-store.js",
       "preflight.js",
       "store.js",
       "system-sound.js",

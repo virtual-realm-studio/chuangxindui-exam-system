@@ -128,7 +128,14 @@
     preflightExamId: '',
     preflightRunning: false,
     preflightResult: null,
-    preflightSeq: 0
+    preflightSeq: 0,
+    practiceRecord: null,
+    practiceExamId: '',
+    practiceRunning: false,
+    practiceResult: null,
+    practiceSeq: 0,
+    practiceStarting: false,
+    practiceSummary: null
   };
 
   var dom = {};
@@ -197,8 +204,11 @@
     subscribeOpenDiagnosticBundle();
     subscribeDiagnosticNotice();
     subscribeClearDiagnosticNotice();
+    subscribePracticeSummary();
+    subscribePracticeNotice();
     setDiagnosticModalVisible(false);
     refreshState();
+    refreshPracticeRecord();
   }
 
   function clearStaticIntro() {
@@ -243,6 +253,27 @@
       'btnPreflightClose',
       'btnPreflightCloseFoot',
       'btnPreflightEnter',
+      'btnPractice',
+      'btnPracticeFromSettings',
+      'btnClearPracticeData',
+      'practiceCardRecent',
+      'practiceModal',
+      'practiceExam',
+      'btnRunPracticeCheck',
+      'practiceStatus',
+      'practiceList',
+      'practiceEmpty',
+      'practiceRecent',
+      'btnPracticeClose',
+      'btnPracticeCloseFoot',
+      'btnPracticeClearFoot',
+      'btnPracticeStart',
+      'practiceSummaryModal',
+      'practiceSummaryTitle',
+      'practiceSummaryBody',
+      'btnPracticeSummaryClose',
+      'btnPracticeSummaryDiagnostic',
+      'btnPracticeSummaryDone',
       'examSearch',
       'btnClearExamSearch',
       'settingsSearch',
@@ -636,6 +667,43 @@
       }
     } catch (err) {
       /* 清理提示订阅失败不影响主界面使用 */
+    }
+  }
+
+  function subscribePracticeSummary() {
+    if (!api || typeof api.onOpenPracticeSummary !== 'function') {
+      return;
+    }
+    try {
+      var unsubscribe = api.onOpenPracticeSummary(function (payload) {
+        state.practiceSummary = payload && typeof payload === 'object' ? payload : {};
+        openPracticeSummaryModal(state.practiceSummary);
+        refreshPracticeRecord();
+      });
+      if (typeof unsubscribe === 'function') {
+        window.addEventListener('beforeunload', unsubscribe, { once: true });
+      }
+    } catch (err) {
+      /* 彩排总结订阅失败不影响主界面使用 */
+    }
+  }
+
+  function subscribePracticeNotice() {
+    if (!api || typeof api.onPracticeNotice !== 'function') {
+      return;
+    }
+    try {
+      var unsubscribe = api.onPracticeNotice(function (payload) {
+        var message = payload && typeof payload.message === 'string' && payload.message
+          ? payload.message
+          : '上次设备彩排未正常结束，已清理临时数据';
+        toast(message, 'info');
+      });
+      if (typeof unsubscribe === 'function') {
+        window.addEventListener('beforeunload', unsubscribe, { once: true });
+      }
+    } catch (err) {
+      /* 彩排提示订阅失败不影响主界面使用 */
     }
   }
 
@@ -2872,6 +2940,15 @@
     'update-auto-install-on-quit': '退出时自动安装更新',
     'diagnostics-export': '导出诊断信息',
     'diagnostic-bundle-export': '生成诊断包',
+    'practice-check': '设备彩排自检',
+    'practice-start': '开始设备彩排',
+    'practice-end': '结束设备彩排',
+    'practice-recover': '恢复未正常结束的设备彩排',
+    'practice-data-clear': '清除彩排数据',
+    'practice-load-failed': '彩排页面加载失败',
+    'practice-reload-retry': '重试加载彩排页面',
+    'practice-crash': '彩排页面异常',
+    'practice-crash-recovered': '自动恢复彩排页面',
     'home-crash': '主界面异常退出',
     'app-abnormal-exit': '上次运行异常退出'
   };
@@ -3812,6 +3889,63 @@
       });
     }
 
+    if (dom.btnPractice) {
+      dom.btnPractice.addEventListener('click', openPracticeModal);
+    }
+    if (dom.btnPracticeFromSettings) {
+      dom.btnPracticeFromSettings.addEventListener('click', openPracticeModal);
+    }
+    if (dom.btnClearPracticeData) {
+      dom.btnClearPracticeData.addEventListener('click', handleClearPracticeData);
+    }
+    if (dom.practiceModal) {
+      dom.practiceModal.addEventListener('click', function (event) {
+        var closer = closestElement(event.target, '[data-close]');
+        if (closer && closer.dataset.close === 'practice') {
+          closePracticeModal();
+        }
+      });
+    }
+    if (dom.btnPracticeClose) {
+      dom.btnPracticeClose.addEventListener('click', closePracticeModal);
+    }
+    if (dom.btnPracticeCloseFoot) {
+      dom.btnPracticeCloseFoot.addEventListener('click', closePracticeModal);
+    }
+    if (dom.btnPracticeClearFoot) {
+      dom.btnPracticeClearFoot.addEventListener('click', handleClearPracticeData);
+    }
+    if (dom.btnRunPracticeCheck) {
+      dom.btnRunPracticeCheck.addEventListener('click', runPracticeCheck);
+    }
+    if (dom.btnPracticeStart) {
+      dom.btnPracticeStart.addEventListener('click', startPracticeFromModal);
+    }
+    if (dom.practiceExam) {
+      dom.practiceExam.addEventListener('change', function () {
+        state.practiceExamId = dom.practiceExam.value || '';
+        state.practiceTouched = true;
+        resetPracticeView();
+      });
+    }
+    if (dom.practiceSummaryModal) {
+      dom.practiceSummaryModal.addEventListener('click', function (event) {
+        var closer = closestElement(event.target, '[data-close]');
+        if (closer && closer.dataset.close === 'practice-summary') {
+          closePracticeSummaryModal();
+        }
+      });
+    }
+    if (dom.btnPracticeSummaryClose) {
+      dom.btnPracticeSummaryClose.addEventListener('click', closePracticeSummaryModal);
+    }
+    if (dom.btnPracticeSummaryDone) {
+      dom.btnPracticeSummaryDone.addEventListener('click', closePracticeSummaryModal);
+    }
+    if (dom.btnPracticeSummaryDiagnostic) {
+      dom.btnPracticeSummaryDiagnostic.addEventListener('click', handlePracticeSummaryDiagnostic);
+    }
+
     if (dom.filterGroup) {
       dom.filterGroup.addEventListener('change', handleFilterChange);
     }
@@ -4376,7 +4510,11 @@
 
     if (event.key === 'Escape') {
       event.preventDefault();
-      if (layer === dom.securityModal) {
+      if (layer === dom.practiceSummaryModal) {
+        closePracticeSummaryModal();
+      } else if (layer === dom.practiceModal) {
+        closePracticeModal();
+      } else if (layer === dom.securityModal) {
         closeSecurityModal(false);
       } else if (layer === dom.preflightModal) {
         closePreflightModal();
@@ -4428,6 +4566,12 @@
   }
 
   function activeModal() {
+    if (dom.practiceSummaryModal && !dom.practiceSummaryModal.hidden) {
+      return dom.practiceSummaryModal;
+    }
+    if (dom.practiceModal && !dom.practiceModal.hidden) {
+      return dom.practiceModal;
+    }
     if (dom.preflightModal && !dom.preflightModal.hidden) {
       return dom.preflightModal;
     }
@@ -4811,6 +4955,558 @@
     var card = findExamCard(id);
     var btn = card ? card.querySelector('[data-action="enter"]') : null;
     handleStartExam(id, btn);
+  }
+
+  /* =========================================================
+     练习模式 / 设备彩排
+     ========================================================= */
+
+  function formatPracticeDuration(ms) {
+    var total = Number(ms);
+    if (!isFinite(total) || total < 0) {
+      total = 0;
+    }
+    var seconds = Math.floor(total / 1000);
+    var hours = Math.floor(seconds / 3600);
+    var minutes = Math.floor((seconds % 3600) / 60);
+    var secs = seconds % 60;
+    var pad = function (num) {
+      return num < 10 ? '0' + num : String(num);
+    };
+    if (hours > 0) {
+      return pad(hours) + ':' + pad(minutes) + ':' + pad(secs);
+    }
+    return pad(minutes) + ':' + pad(secs);
+  }
+
+  function practiceRecordStatusLabel(status) {
+    if (status === 'completed') {
+      return '已完成';
+    }
+    if (status === 'interrupted') {
+      return '被中断';
+    }
+    if (status === 'failed') {
+      return '未完成';
+    }
+    return '未知状态';
+  }
+
+  function renderPracticeRecent() {
+    var record = state.practiceRecord;
+    var text = '尚未进行设备彩排';
+    if (record && record.lastPracticeAt) {
+      var warnings =
+        record.preflight && typeof record.preflight.warnings === 'number'
+          ? record.preflight.warnings
+          : 0;
+      text =
+        '最近一次彩排：' +
+        formatAuditTime(record.lastPracticeAt) +
+        ' · ' +
+        (record.lastExamName || '未知考试') +
+        ' · ' +
+        practiceRecordStatusLabel(record.status) +
+        ' · 时长 ' +
+        formatPracticeDuration(record.durationMs) +
+        ' · 检查警告 ' +
+        warnings +
+        ' 项';
+    }
+    if (dom.practiceRecent) {
+      dom.practiceRecent.textContent = text;
+    }
+    if (dom.practiceCardRecent) {
+      dom.practiceCardRecent.textContent = text;
+    }
+  }
+
+  function refreshPracticeRecord() {
+    if (!api || typeof api.getPracticeState !== 'function') {
+      renderPracticeRecent();
+      return Promise.resolve();
+    }
+    return Promise.resolve()
+      .then(function () {
+        return api.getPracticeState();
+      })
+      .then(function (res) {
+        state.practiceRecord = res && res.ok && res.record ? res.record : null;
+        renderPracticeRecent();
+      })
+      .catch(function () {
+        renderPracticeRecent();
+      });
+  }
+
+  function syncPracticeExamOptions() {
+    if (!dom.practiceExam) {
+      return false;
+    }
+    var exists = function (id) {
+      if (!id) {
+        return false;
+      }
+      return state.exams.some(function (exam) {
+        return exam.id === id;
+      });
+    };
+    var current = state.practiceExamId;
+    var recordId =
+      state.practiceRecord && state.practiceRecord.lastExamId
+        ? state.practiceRecord.lastExamId
+        : '';
+    if (!state.practiceTouched && exists(recordId)) {
+      current = recordId;
+    } else if (!exists(current)) {
+      current = state.exams.length ? state.exams[0].id : '';
+    }
+
+    dom.practiceExam.replaceChildren();
+    if (!state.exams.length) {
+      var emptyOption = document.createElement('option');
+      emptyOption.value = '';
+      emptyOption.textContent = '暂无考试';
+      dom.practiceExam.appendChild(emptyOption);
+    } else {
+      state.exams.forEach(function (exam) {
+        var option = document.createElement('option');
+        option.value = exam.id;
+        option.textContent = exam.name;
+        dom.practiceExam.appendChild(option);
+      });
+    }
+    dom.practiceExam.value = current;
+    var changed = state.practiceExamId !== current;
+    state.practiceExamId = current;
+    return changed;
+  }
+
+  function resetPracticeView() {
+    state.practiceResult = null;
+    state.practiceSeq += 1;
+    state.practiceRunning = false;
+    if (dom.practiceList) {
+      dom.practiceList.replaceChildren();
+    }
+    if (dom.practiceEmpty) {
+      dom.practiceEmpty.hidden = false;
+      dom.practiceEmpty.textContent = '点击「开始检查」完成 7 项设备与网络检查。';
+    }
+    if (dom.practiceStatus) {
+      dom.practiceStatus.hidden = true;
+      dom.practiceStatus.textContent = '';
+      dom.practiceStatus.removeAttribute('data-kind');
+    }
+    if (dom.btnPracticeStart) {
+      dom.btnPracticeStart.disabled = true;
+      dom.btnPracticeStart.title = '请先完成设备彩排检查';
+    }
+    if (dom.btnRunPracticeCheck) {
+      dom.btnRunPracticeCheck.disabled = false;
+      dom.btnRunPracticeCheck.textContent = '开始检查';
+    }
+  }
+
+  function openPracticeModal() {
+    if (!dom.practiceModal) {
+      return;
+    }
+    state.practiceTouched = false;
+    resetPracticeView();
+    syncPracticeExamOptions();
+    renderPracticeRecent();
+    showModal(dom.practiceModal, dom.btnPracticeClose);
+    refreshPracticeRecord().then(function () {
+      if (!dom.practiceModal || dom.practiceModal.hidden) {
+        return;
+      }
+      var changed = syncPracticeExamOptions();
+      if (changed) {
+        resetPracticeView();
+      }
+      renderPracticeRecent();
+    });
+  }
+
+  function closePracticeModal() {
+    hideModal(dom.practiceModal);
+  }
+
+  function renderPracticeResult(result) {
+    var items = result && Array.isArray(result.items) ? result.items : [];
+    var blocked = Boolean(result && result.blocked);
+    var warnings = Number(result && result.warnings) || 0;
+
+    if (dom.practiceList) {
+      dom.practiceList.replaceChildren();
+      var frag = document.createDocumentFragment();
+      items.forEach(function (item) {
+        var row = document.createElement('div');
+        row.className = 'preflight-item';
+        row.dataset.id = item.id || '';
+        row.dataset.status = item.status || 'warn';
+
+        var head = document.createElement('div');
+        head.className = 'preflight-item-head';
+
+        var label = document.createElement('span');
+        label.className = 'preflight-item-label';
+        label.textContent = item.label || '检查项';
+        head.appendChild(label);
+
+        var badge = document.createElement('span');
+        badge.className = 'preflight-badge';
+        badge.dataset.status = item.status || 'warn';
+        badge.textContent = preflightStatusLabel(item.status);
+        head.appendChild(badge);
+
+        row.appendChild(head);
+
+        var message = document.createElement('p');
+        message.className = 'preflight-item-message';
+        message.textContent = item.message || '';
+        row.appendChild(message);
+
+        frag.appendChild(row);
+      });
+      dom.practiceList.appendChild(frag);
+    }
+
+    if (dom.practiceEmpty) {
+      dom.practiceEmpty.hidden = items.length > 0;
+    }
+
+    if (dom.practiceStatus) {
+      dom.practiceStatus.hidden = false;
+      if (blocked) {
+        dom.practiceStatus.dataset.kind = 'error';
+        dom.practiceStatus.textContent =
+          '存在阻断项：检测到远程控制或远程桌面，无法开始设备彩排。请关闭后重新检测。';
+      } else if (warnings > 0) {
+        dom.practiceStatus.dataset.kind = 'warn';
+        dom.practiceStatus.textContent =
+          '检查完成：' +
+          warnings +
+          ' 项警告。警告项可能影响正式考试，建议先处理；仍可继续设备彩排。';
+      } else {
+        dom.practiceStatus.dataset.kind = 'success';
+        dom.practiceStatus.textContent = '检查通过，可以开始设备彩排。';
+      }
+    }
+
+    if (dom.btnPracticeStart) {
+      dom.btnPracticeStart.disabled = blocked;
+      dom.btnPracticeStart.title = blocked ? '存在阻断项，无法开始设备彩排' : '';
+    }
+  }
+
+  function runPracticeCheck() {
+    if (state.practiceRunning) {
+      return;
+    }
+    var id =
+      dom.practiceExam && dom.practiceExam.value ? dom.practiceExam.value : state.practiceExamId;
+    if (!id) {
+      toast('请先选择考试', 'error');
+      return;
+    }
+    if (!api || typeof api.runPracticeCheck !== 'function') {
+      toast('操作失败，请重试', 'error');
+      return;
+    }
+
+    state.practiceRunning = true;
+    state.practiceExamId = id;
+    var seq = (state.practiceSeq += 1);
+
+    if (dom.btnRunPracticeCheck) {
+      dom.btnRunPracticeCheck.disabled = true;
+      dom.btnRunPracticeCheck.textContent = '检查中…';
+    }
+    if (dom.practiceList) {
+      dom.practiceList.replaceChildren();
+    }
+    if (dom.practiceEmpty) {
+      dom.practiceEmpty.hidden = true;
+    }
+    if (dom.practiceStatus) {
+      dom.practiceStatus.hidden = false;
+      dom.practiceStatus.dataset.kind = 'info';
+      dom.practiceStatus.textContent = '正在检测运行环境与考试站点…';
+    }
+    if (dom.btnPracticeStart) {
+      dom.btnPracticeStart.disabled = true;
+    }
+
+    Promise.resolve()
+      .then(function () {
+        return api.runPracticeCheck(id);
+      })
+      .then(function (res) {
+        if (seq !== state.practiceSeq) {
+          return;
+        }
+        if (res && res.error === '考试不存在') {
+          toast('考试不存在', 'error');
+          resetPracticeView();
+          refreshState({ animateList: false }).then(function () {
+            syncPracticeExamOptions();
+          });
+          return;
+        }
+        if (!res || (res.ok === false && !Array.isArray(res.items))) {
+          throw new Error(pickError(res));
+        }
+        state.practiceResult = res;
+        renderPracticeResult(res);
+      })
+      .catch(function () {
+        if (seq !== state.practiceSeq) {
+          return;
+        }
+        state.practiceResult = null;
+        if (dom.practiceList) {
+          dom.practiceList.replaceChildren();
+        }
+        if (dom.practiceEmpty) {
+          dom.practiceEmpty.hidden = false;
+          dom.practiceEmpty.textContent = '检查失败，请重试';
+        }
+        if (dom.practiceStatus) {
+          dom.practiceStatus.hidden = false;
+          dom.practiceStatus.dataset.kind = 'error';
+          dom.practiceStatus.textContent = '检查失败，请重试';
+        }
+        if (dom.btnPracticeStart) {
+          dom.btnPracticeStart.disabled = true;
+        }
+      })
+      .then(function () {
+        if (seq !== state.practiceSeq) {
+          return;
+        }
+        state.practiceRunning = false;
+        if (dom.btnRunPracticeCheck) {
+          dom.btnRunPracticeCheck.disabled = false;
+          dom.btnRunPracticeCheck.textContent = '重新检查';
+        }
+      });
+  }
+
+  function startPracticeFromModal() {
+    if (state.practiceStarting) {
+      return;
+    }
+    var result = state.practiceResult;
+    if (!result || result.blocked) {
+      return;
+    }
+    var id =
+      dom.practiceExam && dom.practiceExam.value ? dom.practiceExam.value : state.practiceExamId;
+    if (!id) {
+      toast('请先选择考试', 'error');
+      return;
+    }
+    if (!api || typeof api.startPractice !== 'function') {
+      toast('操作失败，请重试', 'error');
+      return;
+    }
+
+    state.practiceStarting = true;
+    if (dom.btnPracticeStart) {
+      dom.btnPracticeStart.disabled = true;
+    }
+
+    Promise.resolve()
+      .then(function () {
+        return api.startPractice(id);
+      })
+      .then(function (res) {
+        if (res && res.ok) {
+          state.practiceStarting = false;
+          state.practiceExamId = id;
+          closePracticeModal();
+          resetPracticeView();
+          refreshPracticeRecord();
+          return;
+        }
+        if (res && res.cancelled) {
+          state.practiceStarting = false;
+          if (dom.btnPracticeStart) {
+            dom.btnPracticeStart.disabled = !(state.practiceResult && !state.practiceResult.blocked);
+          }
+          return;
+        }
+        state.practiceStarting = false;
+        if (res && res.error === '考试不存在') {
+          toast('考试不存在', 'error');
+          resetPracticeView();
+          refreshState({ animateList: false }).then(function () {
+            syncPracticeExamOptions();
+          });
+          return;
+        }
+        if (dom.btnPracticeStart) {
+          dom.btnPracticeStart.disabled = !(state.practiceResult && !state.practiceResult.blocked);
+        }
+        toast(pickError(res), 'error');
+      })
+      .catch(function () {
+        state.practiceStarting = false;
+        if (dom.btnPracticeStart) {
+          dom.btnPracticeStart.disabled = !(state.practiceResult && !state.practiceResult.blocked);
+        }
+        toast('操作失败，请重试', 'error');
+      });
+  }
+
+  function handleClearPracticeData() {
+    if (!api || typeof api.clearPracticeData !== 'function') {
+      toast('操作失败，请重试', 'error');
+      return;
+    }
+    Promise.resolve()
+      .then(function () {
+        return api.clearPracticeData();
+      })
+      .then(function (res) {
+        if (!res || res.cancelled) {
+          return;
+        }
+        if (res.ok) {
+          state.practiceRecord = null;
+          state.practiceResult = null;
+          renderPracticeRecent();
+          resetPracticeView();
+          toast('已清除彩排数据', 'success');
+          return;
+        }
+        toast(pickError(res), 'error');
+      })
+      .catch(function () {
+        toast('操作失败，请重试', 'error');
+      });
+  }
+
+  function appendSummaryLine(text, className) {
+    if (!dom.practiceSummaryBody) {
+      return;
+    }
+    var p = document.createElement('p');
+    p.className = className || 'practice-summary-line';
+    p.textContent = text;
+    dom.practiceSummaryBody.appendChild(p);
+  }
+
+  function renderPracticeSummary(payload) {
+    var data = payload && typeof payload === 'object' ? payload : {};
+    var completed = data.status === 'completed';
+    if (dom.practiceSummaryTitle) {
+      dom.practiceSummaryTitle.textContent = completed ? '设备彩排完成' : '设备彩排未完成';
+    }
+    if (!dom.practiceSummaryBody) {
+      return;
+    }
+    dom.practiceSummaryBody.replaceChildren();
+
+    appendSummaryLine('考试：' + (data.examName || '未知考试'));
+    appendSummaryLine('网址：' + (data.examUrl || ''));
+
+    var preflight = data.preflight && typeof data.preflight === 'object' ? data.preflight : null;
+    var items = preflight && Array.isArray(preflight.items) ? preflight.items : [];
+    var okCount = 0;
+    var warnCount = 0;
+    var blockCount = 0;
+    items.forEach(function (item) {
+      if (item && item.status === 'ok') {
+        okCount += 1;
+      } else if (item && item.status === 'block') {
+        blockCount += 1;
+      } else {
+        warnCount += 1;
+      }
+    });
+    if (preflight && items.length) {
+      appendSummaryLine(
+        '设备与网络检查：正常 ' +
+          okCount +
+          ' 项 / 警告 ' +
+          warnCount +
+          ' 项 / 阻断 ' +
+          blockCount +
+          ' 项（' +
+          items.length +
+          ' 项）'
+      );
+    } else {
+      appendSummaryLine('设备与网络检查：未记录');
+    }
+
+    var policy =
+      data.policy && typeof data.policy === 'object'
+        ? data.policy
+        : { patrolEnabled: true, keyboardLockEnabled: true };
+    appendSummaryLine(
+      '专注模式：全屏置顶巡检「' +
+        (policy.patrolEnabled ? '已演练' : '当前设置已关闭') +
+        '」；键盘锁定「' +
+        (policy.keyboardLockEnabled ? '已演练' : '当前设置已关闭') +
+        '」'
+    );
+
+    if (data.pageLoadOk) {
+      appendSummaryLine('页面加载：已成功加载考试页面');
+    } else {
+      var reasonText = data.loadErrorDesc || '页面加载失败';
+      if (data.loadErrorCode) {
+        reasonText += '（' + data.loadErrorCode + '）';
+      }
+      appendSummaryLine('页面加载：加载失败：' + reasonText);
+      var hint = data.pageLoadHint ? '（' + data.pageLoadHint + '）' : '';
+      appendSummaryLine(
+        '请重新检查网络后重新进行设备彩排。' + hint
+      );
+    }
+
+    appendSummaryLine('本次时长：' + formatPracticeDuration(data.durationMs));
+    appendSummaryLine(
+      '本次为设备彩排，不计成绩，也不生成正式证书；练习使用的临时页面数据已清除，不影响正式考试。',
+      'practice-summary-tip'
+    );
+    if (!policy.patrolEnabled || !policy.keyboardLockEnabled) {
+      appendSummaryLine(
+        '当前有防作弊策略处于关闭状态，彩排未模拟对应拦截；正式考试前请在设置中确认已开启全屏置顶巡检与键盘锁定。',
+        'practice-summary-warn'
+      );
+    }
+  }
+
+  function openPracticeSummaryModal(payload) {
+    if (!dom.practiceSummaryModal) {
+      return;
+    }
+    renderPracticeSummary(payload);
+    if (dom.practiceModal && !dom.practiceModal.hidden) {
+      closePracticeModal();
+    }
+    switchView('home');
+    showModal(dom.practiceSummaryModal, dom.btnPracticeSummaryDone);
+  }
+
+  function closePracticeSummaryModal() {
+    hideModal(dom.practiceSummaryModal);
+  }
+
+  function handlePracticeSummaryDiagnostic() {
+    closePracticeSummaryModal();
+    var delay = prefersReducedMotion() ? 0 : 240;
+    window.setTimeout(function () {
+      if (dom.diagnosticBundleModal && !dom.diagnosticBundleModal.hidden) {
+        return;
+      }
+      openDiagnosticBundleModal('settings', '');
+    }, delay);
   }
 
   /* =========================================================

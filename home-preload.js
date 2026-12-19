@@ -9,6 +9,10 @@ contextBridge.exposeInMainWorld('homeAPI', {
   deleteExam: (id) => ipcRenderer.invoke('home:delete-exam', id),
   startExam: (id) => ipcRenderer.invoke('home:start-exam', id),
   runPreflight: (id) => ipcRenderer.invoke('home:run-preflight', id),
+  runPracticeCheck: (id) => ipcRenderer.invoke('home:run-practice-check', id),
+  startPractice: (id) => ipcRenderer.invoke('home:start-practice', id),
+  getPracticeState: () => ipcRenderer.invoke('home:get-practice-state'),
+  clearPracticeData: () => ipcRenderer.invoke('home:clear-practice-data'),
   setTheme: (theme) => ipcRenderer.invoke('home:set-theme', theme),
   setCloseBehavior: (value) => ipcRenderer.invoke('home:set-close-behavior', value),
   setUiScale: (scale) => ipcRenderer.invoke('home:set-ui-scale', scale),
@@ -94,6 +98,16 @@ contextBridge.exposeInMainWorld('homeAPI', {
     const l = (_e, payload) => cb(payload);
     ipcRenderer.on('home:open-diagnostic-bundle', l);
     return () => ipcRenderer.removeListener('home:open-diagnostic-bundle', l);
+  },
+  onOpenPracticeSummary: (cb) => {
+    const l = (_e, payload) => cb(payload);
+    ipcRenderer.on('home:open-practice-summary', l);
+    return () => ipcRenderer.removeListener('home:open-practice-summary', l);
+  },
+  onPracticeNotice: (cb) => {
+    const l = (_e, payload) => cb(payload);
+    ipcRenderer.on('home:practice-notice', l);
+    return () => ipcRenderer.removeListener('home:practice-notice', l);
   },
   onDiagnosticNotice: (cb) => {
     const l = (_e, payload) => cb(payload);

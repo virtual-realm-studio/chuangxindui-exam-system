@@ -5,6 +5,7 @@ const { spawn } = require('child_process');
 const { describeNetworkError } = require('./net-diagnostics');
 
 const APP_NAME = '创新队考试系统';
+const PRACTICE_TITLE = '设备彩排 · 创新队考试系统';
 
 // E2E 测试开关：跳过 PowerShell 置顶巡检，避免 CI 中干扰窗口焦点
 const E2E_MODE = process.env.EXAM_E2E === '1';
@@ -294,11 +295,20 @@ function startTopmostGuard(win) {
   child.on('exit', handleGuardFailure);
 }
 
+const PRACTICE_EVENT_MAP = {
+  'exam-load-failed': 'practice-load-failed',
+  'exam-reload-retry': 'practice-reload-retry',
+  'exam-crash': 'practice-crash',
+  'exam-crash-recovered': 'practice-crash-recovered'
+};
+
 // 创建并返回考试窗口；托盘、通知、主界面由主进程负责
 function createExamWindow(exam, options) {
   const opts = options && typeof options === 'object' ? options : {};
   const examName = (exam && exam.name) || APP_NAME;
   const examUrl = exam && exam.url;
+  const practiceMode = opts.practiceMode === true;
+  const windowTitle = practiceMode ? PRACTICE_TITLE : APP_NAME;
 
   examPolicy = {
     patrolEnabled: opts.patrolEnabled !== false,
@@ -309,12 +319,29 @@ function createExamWindow(exam, options) {
     if (typeof opts.onEvent !== 'function') {
       return;
     }
+    if (practiceMode && event === 'exam-emergency-exit-requested') {
+      return;
+    }
+    const mappedEvent = practiceMode && PRACTICE_EVENT_MAP[event] ? PRACTICE_EVENT_MAP[event] : event;
+    const payload = practiceMode ? { ...(detail || {}), mode: 'practice' } : detail || {};
     try {
-      opts.onEvent(event, detail || {});
+      opts.onEvent(mappedEvent, payload);
     } catch (err) {
       // 事件上报失败不影响考试窗口
     }
   };
+
+  const webPreferences = {
+    devTools: false,
+    nodeIntegration: false,
+    contextIsolation: true,
+    sandbox: true,
+    webviewTag: false,
+    preload: path.join(__dirname, 'preload.js')
+  };
+  if (opts.session && typeof opts.session === 'object') {
+    webPreferences.session = opts.session;
+  }
 
   const win = new BrowserWindow({
     width: 1280,
@@ -322,16 +349,9 @@ function createExamWindow(exam, options) {
     show: false,
     fullscreen: true,
     autoHideMenuBar: true,
-    title: APP_NAME,
+    title: windowTitle,
     icon: path.join(__dirname, 'favicon.ico'),
-    webPreferences: {
-      devTools: false,
-      nodeIntegration: false,
-      contextIsolation: true,
-      sandbox: true,
-      webviewTag: false,
-      preload: path.join(__dirname, 'preload.js')
-    }
+    webPreferences
   });
 
   win.setMenuBarVisibility(false);
@@ -479,7 +499,8 @@ function createExamWindow(exam, options) {
           overlay.showInactive();
         }
       });
-      overlay.loadFile(path.join(__dirname, 'focus-overlay.html')).catch(() => {});
+      const overlayOptions = practiceMode ? { query: { mode: 'practice' } } : undefined;
+      overlay.loadFile(path.join(__dirname, 'focus-overlay.html'), overlayOptions).catch(() => {});
       overlayWindows.push(overlay);
     }
   }
@@ -506,7 +527,9 @@ function createExamWindow(exam, options) {
       return;
     }
     emergencyExitBusy = true;
-    emitEvent('exam-emergency-exit-requested', {});
+    if (!practiceMode) {
+      emitEvent('exam-emergency-exit-requested', {});
+    }
     examLoadFailureActive = true;
     stopTopmostGuard(win);
     try {
@@ -541,8 +564,25 @@ function createExamWindow(exam, options) {
 
   win.on('page-title-updated', (event) => {
     event.preventDefault();
-    win.setTitle(APP_NAME);
+    win.setTitle(windowTitle);
   });
+
+  // 托盘结束彩排时由主进程暂停置顶巡检后再弹确认框，避免原生对话框被遮挡
+  win.__cxdRunWithGuardPaused = async (fn) => {
+    examLoadFailureActive = true;
+    stopTopmostGuard(win);
+    try {
+      return typeof fn === 'function' ? await fn() : undefined;
+    } finally {
+      if (!win.isDestroyed() && !closingWindow) {
+        examLoadFailureActive = false;
+        if (win.isFullScreen()) {
+          startTopmostGuard(win);
+          syncSecondaryOverlays();
+        }
+      }
+    }
+  };
 
   win.on('focus', registerSystemShortcutGuards);
   win.on('blur', () => {
@@ -773,28 +813,46 @@ function createExamWindow(exam, options) {
         rendererCrashDialogOpen = false;
         return;
       }
-      dialog.showMessageBox(win, {
-        type: 'error',
-        title: APP_NAME,
-        message: '考试页面多次异常退出',
-        detail: [
-          `考试：${examName}`,
-          `地址：${examUrl}`,
-          `原因：${reason}`,
-          '',
-          '页面已连续异常，请点击“重新加载”继续考试，或“退出考试”；也可生成诊断包反馈给组织者。'
-        ].join('\n'),
-        buttons: ['重新加载', '生成诊断包…', '退出考试'],
-        defaultId: 0,
-        cancelId: 2,
-        noLink: true
-      }).then(async (result) => {
+      const crashOptions = practiceMode
+        ? {
+            type: 'error',
+            title: APP_NAME,
+            message: '彩排页面多次异常退出',
+            detail: [
+              `彩排：${examName}`,
+              `地址：${examUrl}`,
+              `原因：${reason}`,
+              '',
+              '页面已连续异常，请点击“重新加载”继续彩排，或“结束彩排”。'
+            ].join('\n'),
+            buttons: ['重新加载', '结束彩排'],
+            defaultId: 0,
+            cancelId: 1,
+            noLink: true
+          }
+        : {
+            type: 'error',
+            title: APP_NAME,
+            message: '考试页面多次异常退出',
+            detail: [
+              `考试：${examName}`,
+              `地址：${examUrl}`,
+              `原因：${reason}`,
+              '',
+              '页面已连续异常，请点击“重新加载”继续考试，或“退出考试”；也可生成诊断包反馈给组织者。'
+            ].join('\n'),
+            buttons: ['重新加载', '生成诊断包…', '退出考试'],
+            defaultId: 0,
+            cancelId: 2,
+            noLink: true
+          };
+      dialog.showMessageBox(win, crashOptions).then(async (result) => {
         if (closingWindow || win.isDestroyed()) {
           rendererCrashDialogOpen = false;
           return;
         }
-        const response = result && typeof result.response === 'number' ? result.response : 2;
-        if (response === 1) {
+        const response = result && typeof result.response === 'number' ? result.response : crashOptions.cancelId;
+        if (!practiceMode && response === 1) {
           if (typeof opts.onGenerateDiagnostic === 'function') {
             try {
               await opts.onGenerateDiagnostic({
@@ -830,6 +888,13 @@ function createExamWindow(exam, options) {
             console.warn('[exam-window] 崩溃后手动重试加载失败:', err && err.message);
           });
         } else {
+          if (practiceMode && typeof opts.onPracticeExitReason === 'function') {
+            try {
+              opts.onPracticeExitReason('page-crash');
+            } catch (err) {
+              // 忽略退出原因回调失败
+            }
+          }
           win.close();
         }
       }).catch(() => {
@@ -852,6 +917,7 @@ function createExamWindow(exam, options) {
 
   // 同一次失败可能触发多次事件，避免弹出多个框
   let loadFailureDialogOpen = false;
+  let loadFailureHandled = false;
 
   function promptLoadFailure(errorDesc, errorCode) {
     if (loadFailureDialogOpen || closingWindow || win.isDestroyed()) {
@@ -859,6 +925,7 @@ function createExamWindow(exam, options) {
     }
 
     loadFailureDialogOpen = true;
+    loadFailureHandled = true;
 
     // 窗口尚未显示时错误框会挂不上，先恢复全屏可见再提示
     if (!win.isVisible()) {
@@ -889,28 +956,46 @@ function createExamWindow(exam, options) {
         loadFailureDialogOpen = false;
         return;
       }
-      dialog.showMessageBox(win, {
-        type: 'error',
-        title: APP_NAME,
-        message: '网页加载失败',
-        detail: [
-          `考试：${examName}`,
-          `地址：${examUrl}`,
-          `错误：${errorDesc}（${errorCode}）`,
-          '',
-          `排查建议：${hint.message}`
-        ].join('\n'),
-        buttons: ['重试', '生成诊断包…', '退出考试'],
-        defaultId: 0,
-        cancelId: 2,
-        noLink: true
-      }).then(async (result) => {
+      const failureOptions = practiceMode
+        ? {
+            type: 'error',
+            title: '网页加载失败',
+            message: '设备彩排页面加载失败',
+            detail: [
+              `彩排：${examName}`,
+              `地址：${examUrl}`,
+              `错误：${errorDesc}（${errorCode}）`,
+              '',
+              `排查建议：${hint.message}`
+            ].join('\n'),
+            buttons: ['重试', '结束彩排'],
+            defaultId: 0,
+            cancelId: 1,
+            noLink: true
+          }
+        : {
+            type: 'error',
+            title: APP_NAME,
+            message: '网页加载失败',
+            detail: [
+              `考试：${examName}`,
+              `地址：${examUrl}`,
+              `错误：${errorDesc}（${errorCode}）`,
+              '',
+              `排查建议：${hint.message}`
+            ].join('\n'),
+            buttons: ['重试', '生成诊断包…', '退出考试'],
+            defaultId: 0,
+            cancelId: 2,
+            noLink: true
+          };
+      dialog.showMessageBox(win, failureOptions).then(async (result) => {
         if (closingWindow || win.isDestroyed()) {
           loadFailureDialogOpen = false;
           return;
         }
-        const response = result && typeof result.response === 'number' ? result.response : 2;
-        if (response === 1) {
+        const response = result && typeof result.response === 'number' ? result.response : failureOptions.cancelId;
+        if (!practiceMode && response === 1) {
           if (typeof opts.onGenerateDiagnostic === 'function') {
             try {
               await opts.onGenerateDiagnostic({
@@ -945,6 +1030,13 @@ function createExamWindow(exam, options) {
             console.warn('[exam-window] 重试加载失败:', err && err.message);
           });
         } else {
+          if (practiceMode && typeof opts.onPracticeExitReason === 'function') {
+            try {
+              opts.onPracticeExitReason('page-load-failed');
+            } catch (err) {
+              // 忽略退出原因回调失败
+            }
+          }
           win.close();
         }
       }).catch(() => {
@@ -966,7 +1058,11 @@ function createExamWindow(exam, options) {
   });
 
   win.loadURL(examUrl).catch((err) => {
-    if (closingWindow || win.isDestroyed()) {
+    if (closingWindow || win.isDestroyed() || loadFailureHandled) {
+      return;
+    }
+    // 重试加载替换原导航时旧 promise 会以 ERR_ABORTED 拒绝，忽略避免重复弹框
+    if (err && err.code === 'ERR_ABORTED') {
       return;
     }
     console.warn('[exam-window] 加载考试页面失败:', err && err.message);
