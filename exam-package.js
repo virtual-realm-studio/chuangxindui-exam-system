@@ -741,7 +741,11 @@ $script:PackageRoot = if ($PackageDir) { $PackageDir } else { $PSScriptRoot }
 if (-not $script:PackageRoot) {
   $script:PackageRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 }
-$script:PackageRoot = [System.IO.Path]::GetFullPath($script:PackageRoot).TrimEnd('\\')
+$script:PackageRoot = [System.IO.Path]::GetFullPath($script:PackageRoot)
+$rootSeparator = [string][System.IO.Path]::DirectorySeparatorChar
+if ($script:PackageRoot.Length -gt 1 -and $script:PackageRoot.EndsWith($rootSeparator) -and -not ($script:PackageRoot.Length -eq 3 -and $script:PackageRoot.Substring(1, 1) -eq ':')) {
+  $script:PackageRoot = $script:PackageRoot.Substring(0, $script:PackageRoot.Length - 1)
+}
 $script:LogFile = ''
 if ($TestLogPath) {
   $script:LogFile = $TestLogPath
@@ -826,7 +830,8 @@ function Resolve-PackageFile([string]$RelativePath) {
   $separator = [string][System.IO.Path]::DirectorySeparatorChar
   $native = $RelativePath -replace '/', $separator
   $full = [System.IO.Path]::GetFullPath((Join-Path $script:PackageRoot $native))
-  $prefix = $script:PackageRoot.TrimEnd($separator) + $separator
+  $prefix = $script:PackageRoot
+  if (-not $prefix.EndsWith($separator)) { $prefix = $prefix + $separator }
   if (-not $full.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
     throw $script:ErrDamaged
   }
@@ -918,7 +923,10 @@ function Test-PackageIntact {
 
   $expectedFiles = @('一键开考.cmd', 'start-exam.ps1', 'exam-package.json', 'exam-package.cxdprofile', 'README.txt', 'SHA256SUMS.txt', $installerFile)
   $sumsPath = Resolve-PackageFile 'SHA256SUMS.txt'
-  $sumsRaw = [System.IO.File]::ReadAllText($sumsPath, [System.Text.Encoding]::UTF8).TrimStart([char]0xFEFF)
+  $sumsRaw = [System.IO.File]::ReadAllText($sumsPath, [System.Text.Encoding]::UTF8)
+  if ($sumsRaw.Length -gt 0 -and [int]$sumsRaw[0] -eq 0xFEFF) {
+    $sumsRaw = $sumsRaw.Substring(1)
+  }
   $sumLines = @($sumsRaw -split "\\r?\\n" | Where-Object { $_ -ne '' })
   Assert-True ($sumLines.Count -eq ($expectedFiles.Count - 1)) $script:ErrDamaged
   $sumMap = @{}

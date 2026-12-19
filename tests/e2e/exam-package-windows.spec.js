@@ -51,6 +51,18 @@ function runBootstrap(packageDir, args, extraEnv) {
   };
 }
 
+
+function expectStatus(result, expected) {
+  if (result.status !== expected) {
+    throw new Error(
+      '期望退出码 ' + expected + '，实际 ' + result.status +
+      '\nLOG:\n' + result.log +
+      '\nSTDERR:\n' + result.stderr +
+      '\nSTDOUT:\n' + result.stdout
+    );
+  }
+}
+
 function linesOf(log) {
   return log.split(/\r?\n/).filter(Boolean);
 }
@@ -88,7 +100,7 @@ test('一键开考.cmd 为纯 ASCII 入口并正确调用 start-exam.ps1（含�
       windowsVerbatimArguments: true,
       env: { ...process.env, CXD_CMD_STUB_OUT: outFile }
     });
-    expect(result.status).toBe(0);
+    expectStatus(result, 0);
     expect(fs.existsSync(outFile)).toBe(true);
     expect(fs.readFileSync(outFile, 'utf8')).toContain('PS_OK');
   } finally {
@@ -117,14 +129,14 @@ test('start-exam.ps1 测试桩：版本矩阵、静默安装参数、错误分�
       '-TestInstalledExe',
       fakeInstalledExe
     ]);
-    expect(result.status).toBe(0);
+    expectStatus(result, 0);
     expect(result.log).toContain('ACTION: LAUNCH');
     expect(result.log).not.toContain('ACTION: INSTALL');
     expect(result.log).toContain(`--exam-package "${packageDir}"`);
 
     // 未安装：/S /allusers 全新安装
     result = runBootstrap(packageDir, ['-TestInstalledExe', fakeInstalledExe]);
-    expect(result.status).toBe(0);
+    expectStatus(result, 0);
     expect(result.log).toContain('ACTION: INSTALL');
     expect(result.log).toContain(`ARGS: /S /allusers SCOPE: allusers`);
     expect(result.log).toContain('ACTION: LAUNCH');
@@ -136,7 +148,7 @@ test('start-exam.ps1 测试桩：版本矩阵、静默安装参数、错误分�
       '-TestInstalledExe',
       fakeInstalledExe
     ]);
-    expect(result.status).toBe(0);
+    expectStatus(result, 0);
     expect(result.log).toContain(
       'ARGS: /S /allusers /D=C:\\Program Files\\创新队考试系统 SCOPE: allusers'
     );
@@ -149,7 +161,7 @@ test('start-exam.ps1 测试桩：版本矩阵、静默安装参数、错误分�
       '-TestInstalledExe',
       fakeInstalledExe
     ]);
-    expect(result.status).toBe(0);
+    expectStatus(result, 0);
     expect(result.log).toContain('ACTION: INSTALL');
     expect(result.log).toContain('/D=C:\\Program Files\\创新队考试系统');
 
@@ -160,13 +172,13 @@ test('start-exam.ps1 测试桩：版本矩阵、静默安装参数、错误分�
       '-TestInstalledExe',
       fakeInstalledExe
     ]);
-    expect(result.status).toBe(0);
+    expectStatus(result, 0);
     expect(result.log).not.toContain('ACTION: INSTALL');
     expect(result.log).toContain('ACTION: LAUNCH');
 
     // 已安装版本无法解析
     result = runBootstrap(packageDir, ['-TestInstalledVersion', 'INVALID']);
-    expect(result.status).toBe(5);
+    expectStatus(result, 5);
     expect(result.log + result.stderr).toContain('无法识别已安装的客户端版本，请联系管理员。');
     expect(result.log).not.toContain('ACTION: INSTALL');
 
@@ -178,7 +190,7 @@ test('start-exam.ps1 测试桩：版本矩阵、静默安装参数、错误分�
       fakeInstalledExe,
       '-TestRunning'
     ]);
-    expect(result.status).toBe(6);
+    expectStatus(result, 6);
     expect(result.log + result.stderr).toContain('检测到旧版创新队考试系统正在运行');
     expect(result.log).not.toContain('ACTION: INSTALL');
 
@@ -193,12 +205,12 @@ test('start-exam.ps1 测试桩：版本矩阵、静默安装参数、错误分�
       '-TestInstallExitCode',
       '1603'
     ]);
-    expect(result.status).toBe(7);
+    expectStatus(result, 7);
     expect(result.log + result.stderr).toContain('安装或升级创新队考试系统失败（退出码 1603）');
 
     // 安装结果校验失败
     result = runBootstrap(packageDir, ['-TestInstallResult', 'verify-fail']);
-    expect(result.status).toBe(8);
+    expectStatus(result, 8);
     expect(result.log + result.stderr).toContain('安装结果校验失败，请检查安全软件或联系管理员。');
 
     // 启动客户端失败
@@ -209,7 +221,7 @@ test('start-exam.ps1 测试桩：版本矩阵、静默安装参数、错误分�
       fakeInstalledExe,
       '-TestLaunchFail'
     ]);
-    expect(result.status).toBe(9);
+    expectStatus(result, 9);
     expect(result.log + result.stderr).toContain('无法启动创新队考试系统，请检查安装目录或联系管理员。');
 
     // UAC 被拒绝/取消
@@ -220,7 +232,7 @@ test('start-exam.ps1 测试桩：版本矩阵、静默安装参数、错误分�
       fakeInstalledExe,
       '-TestElevationDenied'
     ]);
-    expect(result.status).toBe(3);
+    expectStatus(result, 3);
     expect(result.log + result.stderr).toContain('需要管理员权限才能安装并进入考试，已取消。');
 
     // 包内容损坏：提权/安装前失败
@@ -237,7 +249,7 @@ test('start-exam.ps1 测试桩：版本矩阵、静默安装参数、错误分�
       '-TestInstalledExe',
       fakeInstalledExe
     ]);
-    expect(result.status).toBe(2);
+    expectStatus(result, 2);
     expect(result.log + result.stderr).toContain('考试包文件不完整或已损坏，请联系组织者重新获取考试包。');
     expect(result.log).not.toContain('ACTION: INSTALL');
     expect(result.log).not.toContain('ACTION: LAUNCH');
@@ -291,7 +303,7 @@ test('start-exam.ps1 测试桩：并发互斥量阻止重复执行', async () =>
       '-TestInstalledExe',
       fakeInstalledExe
     ]);
-    expect(result.status).toBe(4);
+    expectStatus(result, 4);
     expect(result.log + result.stderr).toContain('考试包正在处理中，请稍候…');
     expect(result.log).not.toContain('ACTION: LAUNCH');
   } finally {
