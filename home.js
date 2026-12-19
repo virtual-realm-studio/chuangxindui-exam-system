@@ -4324,6 +4324,9 @@
 
   function resetPreflightView() {
     state.preflightResult = null;
+    // 使进行中的旧检测请求失效，避免切换考试或重新打开弹窗后把旧结果回填到当前考试
+    state.preflightSeq += 1;
+    state.preflightRunning = false;
     if (dom.preflightList) {
       dom.preflightList.replaceChildren();
     }

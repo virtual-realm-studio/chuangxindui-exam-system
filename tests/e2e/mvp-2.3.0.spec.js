@@ -169,6 +169,17 @@ test.describe('壳会话纯逻辑', () => {
     expect(within.resume).toBe(true);
     expect(within.session.name).toBe('数学考试');
 
+    // 心跳只刷新最近保存时间，不改变原始开始时间与退出码哈希
+    const touched = session.touchSession({ now: now + 2000 });
+    expect(touched.startedAt).toBe(now - 1000);
+    expect(touched.updatedAt).toBe(now + 2000);
+    expect(touched.exitCodeHash).toBe(
+      crypto.createHash('sha256').update('active').digest('hex')
+    );
+
+    // 非 http/https 地址不写入会话
+    expect(session.writeActiveSession({ url: 'file:///C:/exam.html', name: '非法地址' }, { now })).toBeNull();
+
     // 异常退出时只记录退出码哈希，不保存原始退出码
     const marked = session.markExitCode(3, { now: now + 5000 });
     expect(marked.exitCodeHash).toBe(crypto.createHash('sha256').update('3').digest('hex'));
@@ -181,12 +192,21 @@ test.describe('壳会话纯逻辑', () => {
   });
 
   test('正常清理与损坏会话处理', () => {
-    session.writeActiveSession({ url: 'https://exam.example.com/', name: '考试' });
+    const fixedNow = Date.now();
+    session.writeActiveSession({ url: 'https://exam.example.com/', name: '考试' }, { now: fixedNow });
+    // 恰好 24 小时仍可重开，超过 1 毫秒即视为过期并清理
+    expect(session.peekResumable({ now: fixedNow + 24 * 60 * 60 * 1000 }).resume).toBe(true);
+    const expired = session.peekResumable({ now: fixedNow + 24 * 60 * 60 * 1000 + 1 });
+    expect(expired.resume).toBe(false);
+    expect(expired.reason).toBe('expired');
+    expect(fs.existsSync(path.join(dir, 'session.json'))).toBe(false);
+
+    session.writeActiveSession({ url: 'https://exam.example.com/', name: '考试' }, { now: fixedNow });
     expect(session.clearSession()).toBe(true);
-    expect(session.peekResumable().resume).toBe(false);
+    expect(session.peekResumable({ now: fixedNow }).resume).toBe(false);
 
     fs.writeFileSync(path.join(dir, 'session.json'), '{bad json', 'utf8');
-    const broken = session.peekResumable();
+    const broken = session.peekResumable({ now: fixedNow });
     expect(broken.resume).toBe(false);
     expect(broken.reason).toBe('corrupt');
     expect(fs.existsSync(path.join(dir, 'session.json'))).toBe(false);
@@ -222,6 +242,80 @@ test.describe('考前自检纯逻辑', () => {
       { platform: 'win32', processNames: [], remoteSession: '远程桌面会话（RDP-Tcp#1）' }
     );
     expect(session.blocked).toBe(true);
+
+    // 显式 remoteSession: false 时不再回退读取环境变量
+    const explicitFalse = preflight.checkEntryBlock(
+      { url: 'https://exam.example.com/' },
+      { platform: 'win32', processNames: [], remoteSession: false, env: { SESSIONNAME: 'RDP-Tcp#1' } }
+    );
+    expect(explicitFalse.blocked).toBe(false);
+  });
+
+  test('自检七项结果：异常项仅警告，远控/远程桌面硬阻断', async () => {
+    const baseOptions = {
+      platform: 'win32',
+      system: { platform: 'win32', arch: 'ia32', release: '6.1.7601' },
+      isOnBatteryPower: true,
+      displayInfo: { width: 1024, height: 600, scaleFactor: 1.5, displayCount: 1 },
+      updateInfo: {
+        currentVersion: '2.3.0',
+        checkMode: 'manual',
+        autoDownload: false,
+        lastCheck: { status: 'error' }
+      },
+      connectivity: { ok: false, message: '连接超时：请检查网络连接' },
+      timeCheck: { ok: false, message: '系统时间与考试站点相差约 10 分钟，请校准系统时间' },
+      processNames: ['Lebo.exe'],
+      env: {},
+      now: 1700000000000
+    };
+
+    const warned = await preflight.runPreflight(
+      { id: 'e1', name: '自检考试', url: 'https://exam.example.com/' },
+      baseOptions
+    );
+    expect(warned.ok).toBe(true);
+    expect(warned.blocked).toBe(false);
+    expect(warned.checkedAt).toBe(1700000000000);
+    expect(warned.items.map((item) => item.id)).toEqual([
+      'os',
+      'power',
+      'display',
+      'update',
+      'connectivity',
+      'time',
+      'remote'
+    ]);
+    expect(warned.items.map((item) => item.status)).toEqual([
+      'warn',
+      'warn',
+      'warn',
+      'warn',
+      'warn',
+      'warn',
+      'warn'
+    ]);
+    expect(warned.warnings).toBe(7);
+    expect(warned.exam).toEqual({ id: 'e1', name: '自检考试', url: 'https://exam.example.com/' });
+    expect(warned.items[0].message).toContain('仅支持 Windows 10/11 x64');
+    expect(warned.items[2].message).toContain('缩放 150%');
+    expect(warned.items[6].message).toContain('乐播投屏');
+
+    const blocked = await preflight.runPreflight(
+      { id: 'e2', name: '远控考试', url: 'https://exam.example.com/' },
+      { ...baseOptions, processNames: ['TeamViewer.exe'] }
+    );
+    expect(blocked.ok).toBe(false);
+    expect(blocked.blocked).toBe(true);
+    const remoteItem = blocked.items.find((item) => item.id === 'remote');
+    expect(remoteItem.status).toBe('block');
+    expect(remoteItem.message).toContain('TeamViewer');
+
+    const remoteDesktop = await preflight.runPreflight(
+      { id: 'e3', name: '远程桌面考试', url: 'https://exam.example.com/' },
+      { ...baseOptions, processNames: [], env: { SESSIONNAME: 'RDP-Tcp#2' } }
+    );
+    expect(remoteDesktop.blocked).toBe(true);
   });
 });
 
@@ -635,6 +729,118 @@ test.describe('2.3.0 客户端 MVP', () => {
     expect(auditText).not.toContain('secret-answer');
     expect(auditText).not.toContain('local-answer');
     expect(auditText).not.toContain('remaining-time-secret');
+  });
+
+  test('网络：断网期间客户端不冻结页面与计时、不弹阻塞提示、不强制退出', async () => {
+    await openApp({
+      seed: {
+        exams: [{ id: 'exam-net', name: '断网考试', url: server.url, icon: '', createdAt: 100 }]
+      }
+    });
+    const examPage = await startExam(page, app, '断网考试');
+    await expect(examPage.locator('#app')).toHaveText('专注模式页面已加载');
+    await expect.poll(() => Boolean(readSessionFile(dataDir))).toBe(true);
+
+    await app.evaluate(({ session }) => session.defaultSession.enableNetworkEmulation({ offline: true }));
+    try {
+      const before = await examPage.evaluate(() => window.__ticks);
+      await examPage.waitForTimeout(450);
+      const after = await examPage.evaluate(() => window.__ticks);
+      expect(after).toBeGreaterThan(before);
+
+      expect(await examStates()).toHaveLength(1);
+      expect(await examPage.locator('#app').textContent()).toBe('专注模式页面已加载');
+      const dialogs = await getDialogs(app);
+      expect(
+        dialogs.some(
+          (dialog) => dialog.message === '网页加载失败' || dialog.message === '考试页面多次异常退出'
+        )
+      ).toBe(false);
+      const audit = readAudit();
+      expect(audit.some((entry) => entry.event === 'exam-exit' || entry.event === 'exam-crash')).toBe(
+        false
+      );
+      expect(fs.existsSync(sessionPath(dataDir))).toBe(true);
+    } finally {
+      await app.evaluate(({ session }) => session.defaultSession.disableNetworkEmulation());
+    }
+
+    await emergencyExitExam(app, { confirm: true });
+    await expect.poll(async () => (await examStates()).length).toBe(0);
+    await expect.poll(() => fs.existsSync(sessionPath(dataDir))).toBe(false);
+  });
+
+  test('壳会话：页面自行关闭窗口（交卷）后清理会话，重启不再重开', async () => {
+    await openApp({
+      seed: {
+        exams: [{ id: 'exam-close', name: '交卷考试', url: server.url, icon: '', createdAt: 100 }]
+      }
+    });
+    const examPage = await startExam(page, app, '交卷考试');
+    await expect(examPage.locator('#app')).toHaveText('专注模式页面已加载');
+    await expect.poll(() => Boolean(readSessionFile(dataDir))).toBe(true);
+
+    await examPage.evaluate(() => window.close());
+    await expect.poll(async () => (await examStates()).length).toBe(0);
+    await expect.poll(() => fs.existsSync(sessionPath(dataDir))).toBe(false);
+    expect(readAudit().some((entry) => entry.event === 'exam-exit')).toBe(true);
+
+    await closeApp(app);
+    app = null;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const relaunched = await launchAppWithRetry({ dataDir });
+    app = relaunched.app;
+    page = relaunched.page;
+    await page.waitForTimeout(600);
+    expect(await examStates()).toHaveLength(0);
+    expect(readAudit().filter((entry) => entry.event === 'session-reopen')).toHaveLength(0);
+  });
+
+  test('考前自检：切换考试后旧检测结果不会回填到新考试', async () => {
+    const closedUrl = await getClosedPortUrl();
+    const slowServer = await startLocalServer('<html><body>慢速站点</body></html>', {
+      delayMs: 500
+    });
+    try {
+      await openApp({
+        seed: {
+          exams: [
+            { id: 'exam-slow', name: '慢速考试', url: slowServer.url, icon: '', createdAt: 100 },
+            { id: 'exam-closed', name: '离线考试', url: closedUrl, icon: '', createdAt: 90 }
+          ]
+        }
+      });
+
+      await page.click('#btnPreflight');
+      await expect(page.locator('#preflightModal')).toBeVisible();
+      await page.selectOption('#preflightExam', 'exam-slow');
+      await page.click('#btnRunPreflight');
+      await expect(page.locator('#preflightStatus')).toContainText('正在检测');
+
+      // 检测进行中切换考试：立即清空旧视图并允许重新检测
+      await page.selectOption('#preflightExam', 'exam-closed');
+      await expect(page.locator('#preflightList .preflight-item')).toHaveCount(0);
+      await expect(page.locator('#preflightStatus')).toBeHidden();
+      await expect(page.locator('#btnRunPreflight')).toBeEnabled();
+      await expect(page.locator('#btnPreflightEnter')).toBeDisabled();
+
+      // 等旧请求（连通性 + 系统时间两次请求）全部返回后，旧结果仍不应回填
+      await expect.poll(() => slowServer.getRequests(), { timeout: 10000 }).toBeGreaterThanOrEqual(2);
+      await page.waitForTimeout(800);
+      await expect(page.locator('#preflightList .preflight-item')).toHaveCount(0);
+      await expect(page.locator('#preflightStatus')).toBeHidden();
+      await expect(page.locator('#btnPreflightEnter')).toBeDisabled();
+
+      await page.click('#btnRunPreflight');
+      await expect(page.locator('#preflightList .preflight-item')).toHaveCount(7);
+      await expect(page.locator('#preflightList .preflight-item[data-id="connectivity"]')).toHaveAttribute(
+        'data-status',
+        'warn'
+      );
+      await expect(page.locator('#btnPreflightEnter')).toBeEnabled();
+    } finally {
+      await slowServer.close();
+    }
   });
 
   test('加载失败重试与状态提示保留', async () => {

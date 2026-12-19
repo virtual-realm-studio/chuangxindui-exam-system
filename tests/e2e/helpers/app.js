@@ -295,12 +295,24 @@ async function getClosedPortUrl() {
   return `http://127.0.0.1:${port}/`;
 }
 
-function startLocalServer(html) {
+function startLocalServer(html, options = {}) {
   let requests = 0;
+  const delayMs = Number(options.delayMs) > 0 ? Number(options.delayMs) : 0;
   const server = http.createServer((_req, res) => {
     requests += 1;
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-    res.end(html);
+    const respond = () => {
+      if (res.writableEnded || res.destroyed) {
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(html);
+    };
+    if (delayMs > 0) {
+      const timer = setTimeout(respond, delayMs);
+      res.on('close', () => clearTimeout(timer));
+    } else {
+      respond();
+    }
   });
   return new Promise((resolve) => {
     server.listen(0, '127.0.0.1', () => {

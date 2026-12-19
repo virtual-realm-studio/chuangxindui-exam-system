@@ -395,9 +395,14 @@ function describeSoftware(options) {
   }
 
   const classified = classifyProcesses(processNames);
-  const remoteSession = typeof opts.remoteSession === 'string'
-    ? opts.remoteSession
-    : (opts.remoteSession === true ? '远程桌面会话' : (opts.skipRemoteSession ? '' : detectRemoteSession(opts)));
+  let remoteSession = '';
+  if (typeof opts.remoteSession === 'string') {
+    remoteSession = opts.remoteSession;
+  } else if (opts.remoteSession === true) {
+    remoteSession = '远程桌面会话';
+  } else if (opts.remoteSession !== false && !opts.skipRemoteSession) {
+    remoteSession = detectRemoteSession(opts);
+  }
 
   const reasons = [];
   if (remoteSession) {
