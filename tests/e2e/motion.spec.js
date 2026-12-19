@@ -1,0 +1,728 @@
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const { test, expect } = require('@playwright/test');
+
+const {
+  createTempDataDir,
+  removeDir,
+  readData,
+  launchApp,
+  closeApp
+} = require('./helpers/app');
+
+function seedExams(dir, count) {
+  const exams = [];
+  for (let i = 1; i <= count; i += 1) {
+    exams.push({
+      id: `motion-exam-${i}`,
+      name: `动效考试 ${String(i).padStart(2, '0')}`,
+      url: `https://motion-${i}.example.com/`,
+      icon: '',
+      group: i % 2 === 1 ? '高一年级' : '高二年级',
+      tags: [i % 3 === 0 ? '数学' : '英语'],
+      favorite: i === 2,
+      notes: '',
+      createdAt: 100 + i
+    });
+  }
+  fs.writeFileSync(
+    path.join(dir, 'data.json'),
+    JSON.stringify(
+      {
+        version: 1,
+        theme: 'light',
+        accentColor: 'blue',
+        autoBackup: true,
+        closeBehavior: 'tray',
+        exams
+      },
+      null,
+      2
+    ),
+    'utf8'
+  );
+}
+
+let app;
+let page;
+let dataDir;
+
+async function closeEverything() {
+  await closeApp(app);
+  app = null;
+  page = null;
+  if (dataDir) {
+    removeDir(dataDir);
+    dataDir = null;
+  }
+}
+
+test.describe('主界面与设置页动效', () => {
+  test.beforeEach(async () => {
+    dataDir = createTempDataDir();
+    seedExams(dataDir, 6);
+    const launched = await launchApp({ dataDir });
+    app = launched.app;
+    page = launched.page;
+    // 等首屏入场动画结束，避免干扰后续样式断言
+    await page.waitForTimeout(350);
+  });
+
+  test.afterEach(closeEverything);
+
+  test('关键帧时长与缓动、卡片交错、视图切换及状态反馈一致', async () => {
+    const base = await page.evaluate(() => {
+      const view = getComputedStyle(document.querySelector('#viewHome'));
+      const card = getComputedStyle(document.querySelector('.exam-card'));
+      const empty = getComputedStyle(document.querySelector('#emptyState'));
+      const btn = getComputedStyle(document.querySelector('.btn'));
+      const track = getComputedStyle(document.querySelector('.switch-track'));
+      return {
+        viewName: view.animationName,
+        viewDuration: view.animationDuration,
+        viewEase: view.animationTimingFunction,
+        cardTransition: card.transitionDuration,
+        emptyName: empty.animationName,
+        emptyDuration: empty.animationDuration,
+        btnTransition: btn.transitionDuration,
+        trackTransition: track.transitionDuration
+      };
+    });
+    expect(base.viewName).toBe('view-in');
+    expect(base.viewDuration).toBe('0.16s');
+    expect(base.viewEase).toBe('cubic-bezier(0.2, 0, 0, 1)');
+    expect(base.emptyName).toBe('empty-in');
+    expect(base.emptyDuration).toBe('0.15s');
+    expect(base.cardTransition).toContain('0.15s');
+    expect(base.btnTransition).toContain('0.09s');
+    expect(base.trackTransition).toBe('0.16s');
+
+    // 筛选触发卡片入场与 20ms 交错（同步读取，避免动画结束）
+    const cards = await page.evaluate(() => {
+      const select = document.querySelector('#filterGroup');
+      select.value = '高一年级';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      return Array.from(document.querySelectorAll('.exam-card')).map((card, index) => ({
+        index,
+        hasClass: card.classList.contains('card-enter'),
+        delay: card.style.animationDelay,
+        animations: card.getAnimations().map((item) => ({
+          name: item.animationName,
+          duration: item.effect.getTiming().duration
+        }))
+      }));
+    });
+    expect(cards).toHaveLength(3);
+    cards.forEach((card, index) => {
+      expect(card.hasClass).toBe(true);
+      expect(card.delay).toBe(index * 20 + 'ms');
+      expect(card.animations.some((item) => item.name === 'card-in' && item.duration === 180)).toBe(true);
+    });
+    await page.selectOption('#filterGroup', '');
+    await page.waitForTimeout(320);
+
+    // 弹窗进退场
+    await page.click('#btnCreateExam');
+    const openModal = await page.evaluate(() => {
+      const layer = document.querySelector('#formModal');
+      const panel = getComputedStyle(layer.querySelector('.modal'));
+      const backdrop = getComputedStyle(layer.querySelector('.modal-backdrop'));
+      return {
+        hidden: layer.hidden,
+        cls: layer.className,
+        panelName: panel.animationName,
+        panelDuration: panel.animationDuration,
+        panelEase: panel.animationTimingFunction,
+        backdropName: backdrop.animationName,
+        backdropDuration: backdrop.animationDuration,
+        activeId: document.activeElement && document.activeElement.id
+      };
+    });
+    expect(openModal).toMatchObject({
+      hidden: false,
+      cls: 'modal-layer is-open',
+      panelName: 'modal-panel-in',
+      panelDuration: '0.19s',
+      panelEase: 'cubic-bezier(0.2, 0, 0, 1)',
+      backdropName: 'modal-backdrop-in',
+      backdropDuration: '0.15s',
+      activeId: 'fieldName'
+    });
+
+    await page.keyboard.press('Escape');
+    const closingModal = await page.evaluate(() => {
+      const layer = document.querySelector('#formModal');
+      const panel = getComputedStyle(layer.querySelector('.modal'));
+      return {
+        hidden: layer.hidden,
+        cls: layer.className,
+        panelName: panel.animationName,
+        panelDuration: panel.animationDuration,
+        panelEase: panel.animationTimingFunction
+      };
+    });
+    expect(closingModal).toMatchObject({
+      hidden: false,
+      cls: 'modal-layer is-closing',
+      panelName: 'modal-panel-out',
+      panelDuration: '0.13s',
+      panelEase: 'cubic-bezier(0.4, 0, 1, 1)'
+    });
+    await expect(page.locator('#formModal')).toBeHidden();
+    await expect.poll(() => page.evaluate(() => document.activeElement && document.activeElement.id)).toBe('btnCreateExam');
+
+    // Toast 入场
+    await page.locator('.exam-card:not(.is-builtin) [data-action="favorite"]').first().click();
+    const toast = page.locator('.toast').last();
+    await expect(toast).toBeVisible();
+    const toastStyle = await toast.evaluate((node) => {
+      const cs = getComputedStyle(node);
+      return { name: cs.animationName, duration: cs.animationDuration, ease: cs.animationTimingFunction };
+    });
+    expect(toastStyle).toEqual({
+      name: 'toast-in',
+      duration: '0.16s',
+      ease: 'cubic-bezier(0.2, 0, 0, 1)'
+    });
+    await page.waitForTimeout(350);
+
+    // 表单错误 / URL 检测反馈
+    await page.click('#btnCreateExam');
+    await page.click('#btnFormSubmit');
+    const fieldError = await page.evaluate(() => {
+      const node = document.querySelector('#errorName');
+      const cs = getComputedStyle(node);
+      return { hidden: node.hidden, name: cs.animationName, duration: cs.animationDuration };
+    });
+    expect(fieldError).toEqual({ hidden: false, name: 'feedback-in', duration: '0.15s' });
+
+    await page.fill('#fieldUrl', 'not-a-url');
+    await page.click('#btnCheckUrl');
+    const urlResult = await page.evaluate(() => {
+      const node = document.querySelector('#urlCheckResult');
+      const cs = getComputedStyle(node);
+      return { hidden: node.hidden, name: cs.animationName, duration: cs.animationDuration };
+    });
+    expect(urlResult).toEqual({ hidden: false, name: 'feedback-in', duration: '0.15s' });
+    await page.click('#btnFormCancel');
+    await expect(page.locator('#formModal')).toBeHidden();
+
+    // 更新结果反馈
+    await page.click('#btnSettings');
+    await expect(page.locator('#viewSettings')).toBeVisible();
+    await page.click('#btnCheckUpdate');
+    await expect(page.locator('#updateResult')).toBeVisible();
+    const updateResult = await page.locator('#updateResult').evaluate((node) => {
+      const cs = getComputedStyle(node);
+      return { name: cs.animationName, duration: cs.animationDuration };
+    });
+    expect(updateResult).toEqual({ name: 'feedback-in', duration: '0.15s' });
+
+    // 设置搜索连续输入后回退：新显示项使用 90ms 快速淡入
+    const quickReveal = await page.evaluate(() => {
+      const input = document.querySelector('#settingsSearch');
+      input.value = '更新与';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.value = '更新';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      const view = document.querySelector('#viewSettings');
+      const nodes = Array.from(view.querySelectorAll('.is-reveal'));
+      return {
+        quick: view.classList.contains('is-quick-reveal'),
+        count: nodes.length,
+        styles: nodes.map((node) => {
+          const cs = getComputedStyle(node);
+          return { name: cs.animationName, duration: cs.animationDuration };
+        })
+      };
+    });
+    expect(quickReveal.quick).toBe(true);
+    expect(quickReveal.count).toBeGreaterThan(0);
+    quickReveal.styles.forEach((style) => {
+      expect(style).toEqual({ name: 'reveal-in', duration: '0.09s' });
+    });
+    await page.evaluate(() => {
+      const input = document.querySelector('#settingsSearch');
+      input.value = '';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    // 列表/网格切换动画
+    await page.click('#viewList');
+    await expect.poll(() => readData(dataDir).examView).toBe('list');
+    const viewAnim = await page.evaluate(() => {
+      document.querySelector('#btnBack').click();
+      const grid = document.querySelector('#examGrid');
+      const cs = getComputedStyle(grid);
+      return {
+        cls: grid.className,
+        name: cs.animationName,
+        duration: cs.animationDuration,
+        ease: cs.animationTimingFunction
+      };
+    });
+    expect(viewAnim.cls).toContain('is-list');
+    expect(viewAnim.cls).toContain('is-view-anim');
+    expect(viewAnim).toMatchObject({
+      name: 'grid-view-in',
+      duration: '0.17s',
+      ease: 'cubic-bezier(0.2, 0, 0, 1)'
+    });
+    await expect
+      .poll(() => page.evaluate(() => document.querySelector('#examGrid').classList.contains('is-view-anim')))
+      .toBe(false);
+
+    // 空状态入场
+    await page.evaluate(() => {
+      const input = document.querySelector('#examSearch');
+      input.value = '不存在的关键词';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await expect(page.locator('#emptyState')).toBeVisible();
+    const emptyAnim = await page.locator('#emptyState').evaluate((node) => {
+      const cs = getComputedStyle(node);
+      return { name: cs.animationName, duration: cs.animationDuration };
+    });
+    expect(emptyAnim).toEqual({ name: 'empty-in', duration: '0.15s' });
+  });
+
+  test('7 个弹窗支持按钮/遮罩/Esc 关闭，快速开关 10 次无残留，animationend 缺失时兜底隐藏', async () => {
+    const goHome = async () => {
+      if (await page.locator('#viewHome').isHidden()) {
+        await page.click('#btnBack');
+      }
+    };
+    const goSettings = async () => {
+      if (await page.locator('#viewSettings').isHidden()) {
+        await page.click('#btnSettings');
+      }
+    };
+    const specs = [
+      {
+        id: 'formModal',
+        open: async () => {
+          await goHome();
+          await page.click('#btnCreateExam');
+        },
+        focusId: 'fieldName',
+        closeBtn: '#btnFormCancel',
+        openerId: 'btnCreateExam'
+      },
+      {
+        id: 'confirmModal',
+        open: async () => {
+          await goHome();
+          await page.evaluate(() => {
+            const btn = document.querySelector('.exam-card:not(.is-builtin) [data-action="delete"]');
+            btn.focus();
+            btn.click();
+          });
+        },
+        focusId: 'btnConfirmCancel',
+        closeBtn: '#btnConfirmCancel',
+        openerAction: 'delete'
+      },
+      {
+        id: 'backupModal',
+        open: async () => {
+          await goSettings();
+          await page.click('#btnOpenBackups');
+        },
+        focusId: 'btnBackupClose',
+        closeBtn: '#btnBackupClose',
+        openerId: 'btnOpenBackups'
+      },
+      {
+        id: 'resetModal',
+        open: async () => {
+          await goSettings();
+          await page.click('#btnResetSettings');
+        },
+        focusId: 'btnResetCancel',
+        closeBtn: '#btnResetCancel',
+        openerId: 'btnResetSettings'
+      },
+      {
+        id: 'securityModal',
+        open: async () => {
+          await goSettings();
+          await page.locator('#togglePatrolEnabled').focus();
+          await page.locator('#togglePatrolEnabled').evaluate((input) => {
+            input.checked = false;
+            input.dispatchEvent(new Event('change', { bubbles: true }));
+          });
+        },
+        focusId: 'btnSecurityCancel',
+        closeBtn: '#btnSecurityCancel',
+        openerId: 'togglePatrolEnabled'
+      },
+      {
+        id: 'auditModal',
+        open: async () => {
+          await goSettings();
+          await page.click('#btnOpenAuditLogs');
+        },
+        focusId: 'btnAuditClose',
+        closeBtn: '#btnAuditClose',
+        openerId: 'btnOpenAuditLogs'
+      },
+      {
+        id: 'runtimeLogModal',
+        open: async () => {
+          await goSettings();
+          await page.click('#btnOpenRuntimeLogs');
+        },
+        focusId: 'btnRuntimeLogClose',
+        closeBtn: '#btnRuntimeLogClose',
+        openerId: 'btnOpenRuntimeLogs'
+      }
+    ];
+
+    async function expectFocusRestored(spec) {
+      const info = await page.evaluate(() => ({
+        id: document.activeElement && document.activeElement.id,
+        action: document.activeElement && document.activeElement.getAttribute
+          ? document.activeElement.getAttribute('data-action')
+          : null,
+        insideModal: Boolean(document.activeElement && document.activeElement.closest('.modal-layer'))
+      }));
+      expect(info.insideModal).toBe(false);
+      if (spec.openerId) {
+        expect(info.id).toBe(spec.openerId);
+      } else {
+        expect(info.action).toBe(spec.openerAction);
+      }
+    }
+
+    async function expectHidden(layerId) {
+      await expect(page.locator('#' + layerId)).toBeHidden();
+      await expect
+        .poll(() =>
+          page.evaluate(() =>
+            Array.from(document.querySelectorAll('.modal-layer'))
+              .filter((layer) => !layer.hidden || layer.classList.contains('is-closing') || layer.classList.contains('is-open'))
+              .map((layer) => layer.id)
+          )
+        )
+        .toEqual([]);
+    }
+
+    for (const spec of specs) {
+      for (const method of ['button', 'escape', 'backdrop']) {
+        await spec.open();
+        await expect(page.locator('#' + spec.id)).toBeVisible();
+        await expect.poll(() => page.evaluate(() => document.activeElement && document.activeElement.id)).toBe(spec.focusId);
+        if (method === 'button') {
+          await page.click(spec.closeBtn);
+        } else if (method === 'escape') {
+          await page.keyboard.press('Escape');
+        } else {
+          await page.locator('#' + spec.id + ' .modal-backdrop').click({ position: { x: 5, y: 5 } });
+        }
+        const closing = await page.evaluate((id) => {
+          const layer = document.getElementById(id);
+          return { hidden: layer.hidden, closing: layer.classList.contains('is-closing') };
+        }, spec.id);
+        expect(closing).toEqual({ hidden: false, closing: true });
+        await expectHidden(spec.id);
+        await expectFocusRestored(spec);
+      }
+    }
+
+    // 快速开关 10 次（含关闭动画期间被重新打开的情况）
+    await goHome();
+    await page.locator('#btnCreateExam').focus();
+    for (let i = 0; i < 10; i += 1) {
+      await page.click('#btnCreateExam');
+      await page.waitForTimeout(12);
+      await page.keyboard.press('Escape');
+      if (i % 2 === 0) {
+        await page.waitForTimeout(20);
+        await page.evaluate(() => document.getElementById('btnCreateExam').click());
+        await page.waitForTimeout(12);
+        await page.keyboard.press('Escape');
+      }
+      await expect(page.locator('#formModal')).toBeHidden();
+    }
+    await expect
+      .poll(() =>
+        page.evaluate(() => ({
+          visible: Array.from(document.querySelectorAll('.modal-layer')).filter((layer) => !layer.hidden).length,
+          leftover: Array.from(document.querySelectorAll('.modal-layer')).filter(
+            (layer) => layer.classList.contains('is-open') || layer.classList.contains('is-closing')
+          ).length,
+          activeId: document.activeElement && document.activeElement.id
+        }))
+      )
+      .toEqual({ visible: 0, leftover: 0, activeId: 'btnCreateExam' });
+
+    // animationend 永不触发时由 220ms 定时器兜底隐藏
+    await page.addStyleTag({
+      content: '.modal-layer.is-closing .modal, .modal-layer.is-closing .modal-backdrop { animation: none !important; }'
+    });
+    await page.click('#btnSettings');
+    await page.click('#btnResetSettings');
+    await expect(page.locator('#resetModal')).toBeVisible();
+    await page.click('#btnResetCancel');
+    const fallbackClosing = await page.evaluate(() => {
+      const layer = document.getElementById('resetModal');
+      return { hidden: layer.hidden, closing: layer.classList.contains('is-closing') };
+    });
+    expect(fallbackClosing).toEqual({ hidden: false, closing: true });
+    await expect(page.locator('#resetModal')).toBeHidden({ timeout: 1500 });
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const layer = document.getElementById('resetModal');
+          return { cls: layer.className, hidden: layer.hidden };
+        })
+      )
+      .toEqual({ cls: 'modal-layer', hidden: true });
+  });
+
+  test('prefers-reduced-motion 下无可见动画且功能正常', async () => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.reload();
+    await page.waitForFunction(() => document.querySelectorAll('.exam-card').length > 0);
+    await page.waitForTimeout(80);
+
+    const reduced = await page.evaluate(() => {
+      const view = getComputedStyle(document.querySelector('#viewHome'));
+      const card = getComputedStyle(document.querySelector('.exam-card'));
+      const btn = getComputedStyle(document.querySelector('.btn'));
+      const cards = Array.from(document.querySelectorAll('.exam-card'));
+      return {
+        matches: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+        introCount: document.querySelectorAll('.is-intro').length,
+        cardEnterCount: document.querySelectorAll('.card-enter').length,
+        cardAnimCount: cards.reduce((sum, node) => sum + node.getAnimations().length, 0),
+        viewDuration: view.animationDuration,
+        cardTransition: card.transitionDuration,
+        btnTransition: btn.transitionDuration
+      };
+    });
+    expect(reduced.matches).toBe(true);
+    expect(reduced.introCount).toBe(0);
+    expect(reduced.cardEnterCount).toBe(0);
+    expect(reduced.cardAnimCount).toBe(0);
+    expect(parseFloat(reduced.viewDuration)).toBeLessThan(0.001);
+    expect(parseFloat(reduced.cardTransition)).toBeLessThan(0.001);
+    expect(parseFloat(reduced.btnTransition)).toBeLessThan(0.001);
+
+    // 筛选不添加卡片入场类
+    const filterState = await page.evaluate(() => {
+      const select = document.querySelector('#filterGroup');
+      select.value = '高一年级';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      return {
+        cards: document.querySelectorAll('.exam-card').length,
+        enterCount: document.querySelectorAll('.card-enter').length,
+        animCount: Array.from(document.querySelectorAll('.exam-card')).reduce(
+          (sum, node) => sum + node.getAnimations().length,
+          0
+        )
+      };
+    });
+    expect(filterState).toEqual({ cards: 3, enterCount: 0, animCount: 0 });
+    await page.selectOption('#filterGroup', '');
+
+    // 弹窗立即打开/关闭，焦点正确恢复
+    await page.click('#btnCreateExam');
+    const openState = await page.evaluate(() => {
+      const layer = document.getElementById('formModal');
+      return {
+        hidden: layer.hidden,
+        activeId: document.activeElement && document.activeElement.id,
+        anims: layer.querySelector('.modal').getAnimations().length,
+        duration: getComputedStyle(layer.querySelector('.modal')).animationDuration
+      };
+    });
+    expect(openState.hidden).toBe(false);
+    expect(openState.activeId).toBe('fieldName');
+    expect(parseFloat(openState.duration)).toBeLessThan(0.001);
+    await page.keyboard.press('Escape');
+    const closedState = await page.evaluate(() => {
+      const layer = document.getElementById('formModal');
+      return {
+        hidden: layer.hidden,
+        cls: layer.className,
+        activeId: document.activeElement && document.activeElement.id,
+        visibleLayers: Array.from(document.querySelectorAll('.modal-layer')).filter((item) => !item.hidden).length
+      };
+    });
+    expect(closedState).toEqual({
+      hidden: true,
+      cls: 'modal-layer',
+      activeId: 'btnCreateExam',
+      visibleLayers: 0
+    });
+
+    // 设置搜索不添加 reveal 类
+    await page.click('#btnSettings');
+    const settingsState = await page.evaluate(() => {
+      const input = document.querySelector('#settingsSearch');
+      input.value = '更新与';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.value = '更新';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      return {
+        revealCount: document.querySelectorAll('#viewSettings .is-reveal').length,
+        introCount: document.querySelectorAll('#viewSettings .is-intro').length
+      };
+    });
+    expect(settingsState).toEqual({ revealCount: 0, introCount: 0 });
+    await page.evaluate(() => {
+      const input = document.querySelector('#settingsSearch');
+      input.value = '';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    // 视图切换无网格动画
+    await page.click('#viewList');
+    await expect.poll(() => readData(dataDir).examView).toBe('list');
+    await page.click('#btnBack');
+    const viewState = await page.evaluate(() => {
+      const grid = document.querySelector('#examGrid');
+      return { list: grid.classList.contains('is-list'), anim: grid.classList.contains('is-view-anim') };
+    });
+    expect(viewState).toEqual({ list: true, anim: false });
+
+    // 功能仍正常：收藏切换与 Toast 反馈
+    await page.locator('.exam-card:not(.is-builtin) [data-action="favorite"]').first().click();
+    await expect(page.locator('.toast').last()).toContainText('已取消收藏');
+    await expect.poll(() => readData(dataDir).exams.find((exam) => exam.id === 'motion-exam-2').favorite).toBe(false);
+  });
+
+  test.fixme('收藏切换不应重播全部卡片入场动画（已知缺陷，待修复后启用）', async () => {
+    await page.locator('.exam-card:not(.is-builtin) [data-action="favorite"]').first().click();
+    await page.waitForTimeout(40);
+    const state = await page.evaluate(() => ({
+      enterCount: document.querySelectorAll('.exam-card.card-enter').length,
+      animCount: Array.from(document.querySelectorAll('.exam-card')).reduce(
+        (sum, node) => sum + node.getAnimations().length,
+        0
+      ),
+      minOpacity: Math.min(
+        ...Array.from(document.querySelectorAll('.exam-card')).map((node) => Number(getComputedStyle(node).opacity))
+      )
+    }));
+    expect(state).toEqual({ enterCount: 0, animCount: 0, minOpacity: 1 });
+  });
+});
+
+test('长列表 900×600 无横向滚动、跳过卡片入场、紧凑/高对比布局稳定且连续搜索不闪烁', async () => {
+  const longDir = createTempDataDir();
+  seedExams(longDir, 30);
+  const launched = await launchApp({ dataDir: longDir });
+  const longApp = launched.app;
+  const longPage = launched.page;
+  try {
+    await longPage.setViewportSize({ width: 900, height: 600 });
+    await longPage.waitForTimeout(350);
+
+    const initial = await longPage.evaluate(() => {
+      const root = document.documentElement;
+      const view = document.querySelector('#viewHome');
+      const cards = Array.from(document.querySelectorAll('.exam-card'));
+      return {
+        cardCount: cards.length,
+        enterCount: document.querySelectorAll('.card-enter').length,
+        cardInAnimCount: cards.reduce(
+          (sum, node) => sum + node.getAnimations().filter((item) => item.animationName === 'card-in').length,
+          0
+        ),
+        docOverflow: root.scrollWidth - root.clientWidth,
+        viewOverflow: view.scrollWidth - view.clientWidth,
+        scrollable: view.scrollHeight > view.clientHeight
+      };
+    });
+    expect(initial).toEqual({
+      cardCount: 31,
+      enterCount: 0,
+      cardInAnimCount: 0,
+      docOverflow: 0,
+      viewOverflow: 0,
+      scrollable: true
+    });
+
+    // 连续搜索：只重建列表，不触发逐卡入场动画
+    const searchState = await longPage.evaluate(async () => {
+      const input = document.querySelector('#examSearch');
+      const states = [];
+      for (const value of ['动效', '动效考试', '动效考试 1', '动效考试 12', '动效考试 1', '动效']) {
+        input.value = value;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+        states.push({
+          value,
+          cards: document.querySelectorAll('.exam-card').length,
+          enterCount: document.querySelectorAll('.card-enter').length,
+          cardInAnimCount: Array.from(document.querySelectorAll('.exam-card')).reduce(
+            (sum, node) => sum + node.getAnimations().filter((item) => item.animationName === 'card-in').length,
+            0
+          )
+        });
+      }
+      input.value = '';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      return states;
+    });
+    expect(searchState.map((item) => item.cards)).toEqual([30, 30, 10, 1, 10, 30]);
+    searchState.forEach((item) => {
+      expect(item.enterCount).toBe(0);
+      expect(item.cardInAnimCount).toBe(0);
+    });
+
+    // 设置页切换紧凑/高对比后无横向滚动
+    await longPage.click('#btnSettings');
+    await expect(longPage.locator('#viewSettings')).toBeVisible();
+    const row = (text) => longPage.locator('.switch-row').filter({ hasText: text });
+
+    await row('紧凑布局').click();
+    await expect.poll(() => readData(longDir).compactMode).toBe(true);
+    await row('高对比度').click();
+    await expect.poll(() => readData(longDir).highContrast).toBe(true);
+    await longPage.waitForTimeout(200);
+
+    const settingsLayout = await longPage.evaluate(() => {
+      const root = document.documentElement;
+      const view = document.querySelector('#viewSettings');
+      const cards = Array.from(document.querySelectorAll('.setting-card')).filter((node) => !node.hidden);
+      const widths = cards.map((node) => Math.round(node.getBoundingClientRect().width));
+      return {
+        docOverflow: root.scrollWidth - root.clientWidth,
+        viewOverflow: view.scrollWidth - view.clientWidth,
+        cardCount: cards.length,
+        uniformWidth: new Set(widths).size <= 1,
+        density: root.getAttribute('data-density'),
+        contrast: root.getAttribute('data-contrast')
+      };
+    });
+    expect(settingsLayout.docOverflow).toBe(0);
+    expect(settingsLayout.viewOverflow).toBe(0);
+    expect(settingsLayout.cardCount).toBeGreaterThan(0);
+    expect(settingsLayout.uniformWidth).toBe(true);
+    expect(settingsLayout.density).toBe('compact');
+    expect(settingsLayout.contrast).toBe('high');
+
+    await longPage.click('#btnBack');
+    const homeLayout = await longPage.evaluate(() => {
+      const root = document.documentElement;
+      const view = document.querySelector('#viewHome');
+      const toolbar = document.querySelector('.toolbar');
+      return {
+        docOverflow: root.scrollWidth - root.clientWidth,
+        viewOverflow: view.scrollWidth - view.clientWidth,
+        toolbarWidth: Math.round(toolbar.getBoundingClientRect().width)
+      };
+    });
+    expect(homeLayout.docOverflow).toBe(0);
+    expect(homeLayout.viewOverflow).toBe(0);
+    expect(homeLayout.toolbarWidth).toBeGreaterThan(0);
+  } finally {
+    await closeApp(longApp);
+    removeDir(longDir);
+  }
+});

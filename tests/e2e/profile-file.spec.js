@@ -2,9 +2,12 @@
 
 const fs = require('fs');
 const path = require('path');
+const { spawn } = require('child_process');
 const { test, expect } = require('@playwright/test');
+const electronPath = require('electron');
 
 const {
+  ROOT,
   createTempDataDir,
   removeDir,
   readData,
@@ -136,6 +139,42 @@ function importProfileSecondInstance(profilePath, extraArgs = []) {
 
 function importResultToast(pageRef) {
   return pageRef.locator('.toast').filter({ hasText: '已导入考试方案（共' });
+}
+
+// 真实启动第二个 Electron 进程，走单实例锁与 second-instance 事件链路
+function spawnSecondInstance(dir, args) {
+  return new Promise((resolve, reject) => {
+    const env = {
+      ...process.env,
+      EXAM_E2E: '1',
+      EXAM_ALLOW_REMOTE_DEBUG: '1',
+      EXAM_DATA_DIR: dir,
+      EXAM_SHORTCUT_DIR: path.join(dir, 'desktop')
+    };
+    delete env.ELECTRON_RUN_AS_NODE;
+    delete env.EXAM_FORCE_ELEVATION;
+    delete env.EXAM_SIMULATE_ELEVATION_FAIL;
+    if (process.platform === 'linux') {
+      env.ELECTRON_DISABLE_SANDBOX = '1';
+    }
+    const launchArgs = process.platform === 'linux' ? [ROOT, '--no-sandbox', ...args] : [ROOT, ...args];
+    const child = spawn(electronPath, launchArgs, { cwd: ROOT, env, stdio: 'ignore' });
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch (err) {
+        // 忽略清理失败
+      }
+    }, 30 * 1000);
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on('exit', (code) => {
+      clearTimeout(timer);
+      resolve(code);
+    });
+  });
 }
 
 test.afterEach(async () => {
@@ -515,6 +554,227 @@ test('考试进行中双击方案：阻止导入并记录提示', async () => {
   await page.waitForTimeout(300);
   expect(profileImportLogs()).toHaveLength(0);
   expect(stableDataSnapshot()).toBe(before);
+});
+
+test('冷启动 --profile= 与 --reset-settings 组合生效并只 Toast 一次', async () => {
+  dataDir = createTempDataDir();
+  seedData(dataDir, {
+    theme: 'dark',
+    accentColor: 'green',
+    patrolEnabled: false,
+    exams: [
+      { id: 'old-exam', name: '旧考试', url: 'https://old.example.com/', icon: '', createdAt: 100 }
+    ]
+  });
+  const profilePath = writeProfile(path.join(dataDir, '组合 方案.cxdprofile'));
+
+  const launched = await launchApp({ dataDir, args: ['--reset-settings', '--profile=' + profilePath] });
+  app = launched.app;
+  page = launched.page;
+
+  await expect(importResultToast(page)).toHaveCount(1);
+  await expect(importResultToast(page)).toContainText('已导入考试方案（共 2 个自定义考试）');
+  await expect.poll(() => readData(dataDir).exams.map((exam) => exam.name).join(',')).toBe('方案考试一,方案考试二');
+  const data = readData(dataDir);
+  expect(data.theme).toBe('dark');
+  expect(data.accentColor).toBe('purple');
+  expect(data.uiScale).toBe(110);
+  expect(profileImportLogs()).toHaveLength(1);
+  expect(readAudit().some((entry) => entry.event === 'settings-reset' && entry.detail.source === 'cli')).toBe(true);
+  const startup = readRuntime().filter((entry) => entry.event === 'startup-cli');
+  expect(startup[startup.length - 1]).toMatchObject({
+    level: 'success',
+    detail: { source: 'launch', args: '--reset-settings --profile' }
+  });
+});
+
+test('真实第二进程双击 .cxdprofile：裸路径、--profile= 与连续并发均单窗口稳定导入', async () => {
+  dataDir = createTempDataDir();
+  seedData(dataDir, {
+    exams: [
+      { id: 'old-exam', name: '旧考试', url: 'https://old.example.com/', icon: '', createdAt: 100 }
+    ]
+  });
+  const launched = await launchApp({ dataDir });
+  app = launched.app;
+  page = launched.page;
+
+  const specialDir = path.join(dataDir, "配置 目录 & ' #");
+  const rawProfile = writeProfile(path.join(specialDir, '真实 双击 & \' #.cxdprofile'));
+  expect(await spawnSecondInstance(dataDir, [rawProfile])).toBe(0);
+  await expect.poll(() => profileImportLogs().length).toBe(1);
+  await expect(importResultToast(page)).toBeVisible();
+  await expect(importResultToast(page)).toContainText('已导入考试方案（共 2 个自定义考试）');
+  await expect.poll(() => readData(dataDir).exams.map((exam) => exam.name).join(',')).toBe('方案考试一,方案考试二');
+
+  const equalsProfile = writeProfile(path.join(dataDir, '等号 方案.cxdprofile'), {
+    exams: [{ name: '等号考试', url: 'https://equals.example.com/', icon: '' }]
+  });
+  expect(await spawnSecondInstance(dataDir, ['--profile=' + equalsProfile])).toBe(0);
+  await expect.poll(() => profileImportLogs().length).toBe(2);
+  await expect.poll(() => readData(dataDir).exams.map((exam) => exam.name).join(',')).toBe('等号考试');
+
+  const concurrentProfile = writeProfile(path.join(dataDir, '并发 方案.cxdprofile'), {
+    exams: [{ name: '并发考试', url: 'https://concurrent.example.com/', icon: '' }]
+  });
+  const codes = await Promise.all(
+    [1, 2, 3].map(() => spawnSecondInstance(dataDir, [concurrentProfile]))
+  );
+  expect(codes).toEqual([0, 0, 0]);
+  await expect.poll(() => profileImportLogs().length).toBe(5);
+  const data = readData(dataDir);
+  expect(data.exams.map((exam) => exam.name)).toEqual(['并发考试']);
+  const states = await windowStates(app);
+  expect(states.filter((state) => state.url.includes('home.html'))).toHaveLength(1);
+  expect(states).toHaveLength(1);
+});
+
+test('无读取权限或读取失败时提示权限错误且不修改数据', async () => {
+  dataDir = createTempDataDir();
+  seedData(dataDir, {
+    theme: 'dark',
+    accentColor: 'green',
+    exams: [
+      { id: 'keep-exam', name: '保持考试', url: 'https://keep.example.com/', icon: '', createdAt: 100 }
+    ]
+  });
+  const statDenied = writeProfile(path.join(dataDir, 'stat 权限.cxdprofile'));
+  const readDenied = writeProfile(path.join(dataDir, 'read 权限.cxdprofile'));
+
+  const launched = await launchApp({ dataDir });
+  app = launched.app;
+  page = launched.page;
+  await page.waitForTimeout(700);
+  const before = stableDataSnapshot();
+  const dialogsBefore = (await getDialogs(app)).length;
+
+  await app.evaluate(
+    (_, paths) => {
+      const nodeFs = process.getBuiltinModule('fs');
+      const originalStat = nodeFs.statSync;
+      const originalRead = nodeFs.readFileSync;
+      const denied = (err) => {
+        const error = new Error('EACCES');
+        error.code = 'EACCES';
+        return error;
+      };
+      nodeFs.statSync = function (target, ...args) {
+        if (String(target) === paths.statDenied) {
+          throw denied();
+        }
+        return originalStat.call(nodeFs, target, ...args);
+      };
+      nodeFs.readFileSync = function (target, ...args) {
+        if (String(target) === paths.readDenied) {
+          throw denied();
+        }
+        return originalRead.call(nodeFs, target, ...args);
+      };
+      global.__restoreProfileFs = () => {
+        nodeFs.statSync = originalStat;
+        nodeFs.readFileSync = originalRead;
+      };
+    },
+    { statDenied, readDenied }
+  );
+
+  try {
+    await importProfileSecondInstance(statDenied);
+    await expect.poll(async () => (await getDialogs(app)).length).toBe(dialogsBefore + 1);
+    await importProfileSecondInstance(readDenied);
+    await expect.poll(async () => (await getDialogs(app)).length).toBe(dialogsBefore + 2);
+
+    const dialogs = await getDialogs(app);
+    expect(dialogs[dialogs.length - 2].message).toBe('启动参数处理失败');
+    expect(dialogs[dialogs.length - 2].detail).toBe('无法读取配置文件，请检查权限后重试');
+    expect(dialogs[dialogs.length - 1].detail).toBe('无法读取配置文件，请检查权限后重试');
+    expect(stableDataSnapshot()).toBe(before);
+    expect(profileImportLogs()).toHaveLength(0);
+    expect(await app.evaluate(() => 1 + 1)).toBe(2);
+  } finally {
+    await app.evaluate(() => {
+      if (typeof global.__restoreProfileFs === 'function') {
+        global.__restoreProfileFs();
+        delete global.__restoreProfileFs;
+      }
+    });
+  }
+});
+
+test('写入本地数据失败时原子失败、提示保存失败且应用不退出，恢复后可再次导入', async () => {
+  dataDir = createTempDataDir();
+  seedData(dataDir, {
+    theme: 'dark',
+    accentColor: 'green',
+    exams: [
+      { id: 'keep-exam', name: '保持考试', url: 'https://keep.example.com/', icon: '', createdAt: 100 }
+    ]
+  });
+  const profilePath = writeProfile(path.join(dataDir, '写盘失败.cxdprofile'));
+
+  const launched = await launchApp({ dataDir });
+  app = launched.app;
+  page = launched.page;
+  await page.waitForTimeout(700);
+  const before = stableDataSnapshot();
+  const dialogsBefore = (await getDialogs(app)).length;
+
+  await app.evaluate(() => {
+    const nodeFs = process.getBuiltinModule('fs');
+    const pathMod = process.getBuiltinModule('path');
+    const originalWrite = nodeFs.writeFileSync;
+    const originalRename = nodeFs.renameSync;
+    const isDataFile = (target) => {
+      const base = typeof target === 'string' || target instanceof URL ? pathMod.basename(String(target)) : '';
+      return base === 'data.json' || base === 'data.json.tmp';
+    };
+    nodeFs.writeFileSync = function (target, ...args) {
+      if (isDataFile(target)) {
+        const error = new Error('ENOSPC');
+        error.code = 'ENOSPC';
+        throw error;
+      }
+      return originalWrite.call(nodeFs, target, ...args);
+    };
+    nodeFs.renameSync = function (source, target) {
+      if (isDataFile(target)) {
+        const error = new Error('EPERM');
+        error.code = 'EPERM';
+        throw error;
+      }
+      return originalRename.call(nodeFs, source, target);
+    };
+    global.__restoreProfileFs = () => {
+      nodeFs.writeFileSync = originalWrite;
+      nodeFs.renameSync = originalRename;
+    };
+  });
+
+  try {
+    await importProfileSecondInstance(profilePath);
+    await expect.poll(async () => (await getDialogs(app)).length).toBe(dialogsBefore + 1);
+    const dialogs = await getDialogs(app);
+    const last = dialogs[dialogs.length - 1];
+    expect(last.message).toBe('启动参数处理失败');
+    expect(last.detail).toBe('保存失败，请检查磁盘或安全软件后重试');
+    expect(stableDataSnapshot()).toBe(before);
+    expect(profileImportLogs()).toHaveLength(0);
+    expect(await app.evaluate(() => 1 + 1)).toBe(2);
+    const states = await windowStates(app);
+    const home = states.find((state) => state.url.includes('home.html'));
+    expect(home && home.visible).toBe(true);
+  } finally {
+    await app.evaluate(() => {
+      if (typeof global.__restoreProfileFs === 'function') {
+        global.__restoreProfileFs();
+        delete global.__restoreProfileFs;
+      }
+    });
+  }
+
+  await importProfileSecondInstance(profilePath);
+  await expect.poll(() => profileImportLogs().length).toBe(1);
+  await expect.poll(() => readData(dataDir).exams.map((exam) => exam.name).join(',')).toBe('方案考试一,方案考试二');
 });
 
 test('更新进行中双击方案：不导入、不排队、不弹错误框', async () => {
