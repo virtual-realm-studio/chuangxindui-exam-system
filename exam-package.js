@@ -1018,6 +1018,20 @@ function Get-SessionWindowKey($Session) {
   return ($start + '|' + $end + '|' + $mode)
 }
 
+function Get-NormalizedUrlKey([string]$RawUrl) {
+  $text = ([string]$RawUrl).Trim()
+  if ($text -eq '') { return '' }
+  try {
+    $uri = New-Object -TypeName System.Uri -ArgumentList $text
+    if ($uri.IsAbsoluteUri -and ($uri.Scheme -eq 'http' -or $uri.Scheme -eq 'https')) {
+      return $uri.AbsoluteUri
+    }
+  } catch {
+    # 非法 URL 回退为小写比较，客户端还会继续拒绝
+  }
+  return $text.ToLowerInvariant()
+}
+
 function Get-SessionSignatures($SessionsRaw, [int]$ExamCount) {
   $sessions = @($SessionsRaw)
   if ($sessions.Count -lt 1 -or $sessions.Count -gt 8) { throw $script:ErrSessionInvalid }
@@ -1026,7 +1040,7 @@ function Get-SessionSignatures($SessionsRaw, [int]$ExamCount) {
   $list = New-Object System.Collections.ArrayList
   foreach ($s in $sessions) {
     if ($null -eq $s) { throw $script:ErrSessionInvalid }
-    $sid = [string]$s.sessionId
+    $sid = ([string]$s.sessionId).Trim()
     if ([string]::IsNullOrWhiteSpace($sid)) { throw $script:ErrSessionInvalid }
     if ($seenIds.ContainsKey($sid)) { throw $script:ErrSessionInvalid }
     $seenIds[$sid] = $true
@@ -1245,7 +1259,7 @@ function Test-PackageIntact {
       Assert-True ($null -ne $ex) $script:ErrSessionInvalid
       Assert-True (-not [string]::IsNullOrWhiteSpace([string]$ex.name)) $script:ErrSessionInvalid
       Assert-True (-not [string]::IsNullOrWhiteSpace([string]$ex.url)) $script:ErrSessionInvalid
-      $urlKey = ([string]$ex.url).Trim().ToLowerInvariant()
+      $urlKey = Get-NormalizedUrlKey ([string]$ex.url)
       if ($seenUrls.ContainsKey($urlKey)) { throw $script:ErrSessionInvalid }
       $seenUrls[$urlKey] = $true
     }

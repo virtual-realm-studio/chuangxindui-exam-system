@@ -413,6 +413,25 @@ test('start-exam.ps1 测试桩：schema 3 多场次、场次与时间窗口校�
     expectStatus(result, 2);
     expect(result.log + result.stderr).toContain('考试包场次信息无效，请联系组织者重新获取考试包。');
 
+    // 规范化后重复网址（主机大小写、默认端口、尾部斜杠）：场次信息无效
+    const dupUrlParts = buildPackageParts({
+      schemaVersion: 3,
+      appVersion: '2.5.0',
+      exams: [
+        { name: '网址一', url: 'https://ROOM.example.com:443/exam/' },
+        { name: '网址二', url: 'https://room.example.com/exam/' }
+      ],
+      sessions: [
+        { sessionId: 's-1', examIndex: 0, window: null },
+        { sessionId: 's-2', examIndex: 1, window: null }
+      ]
+    });
+    const dupUrlDir = path.join(root, 'dup-url');
+    writeEntriesDir(dupUrlDir, dupUrlParts.built.entries);
+    result = runBootstrap(dupUrlDir, ['-TestInstalledVersion', '2.5.0', '-TestInstalledExe', fakeInstalledExe]);
+    expectStatus(result, 2);
+    expect(result.log + result.stderr).toContain('考试包场次信息无效，请联系组织者重新获取考试包。');
+
     // 窗口 mode 非法：时间窗口格式无效
     const badModeParts = buildPackageParts({
       schemaVersion: 3,
