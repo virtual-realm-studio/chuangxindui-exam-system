@@ -579,6 +579,73 @@ test.describe('主界面与设置页动效', () => {
       .toEqual({ cls: 'modal-layer', hidden: true });
   });
 
+  test('弹窗重新打开时重置内部滚动位置，标题与首屏说明保持可见', async () => {
+    const panelScrollTop = (layerId) =>
+      page.locator('#' + layerId + ' .modal').evaluate((el) => el.scrollTop);
+    const titleInPanelView = async (layerId, titleId) => {
+      const panel = await page.locator('#' + layerId + ' .modal').boundingBox();
+      const title = await page.locator('#' + titleId).boundingBox();
+      return Boolean(
+        panel &&
+          title &&
+          title.y >= panel.y - 1 &&
+          title.y + title.height <= panel.y + panel.height + 1
+      );
+    };
+
+    // 新建考试：滚到底部后关闭，重新打开应回到顶部
+    await page.click('#btnCreateExam');
+    await expect(page.locator('#formModal')).toBeVisible();
+    await page.locator('#formModal .modal').evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    expect(await panelScrollTop('formModal')).toBeGreaterThan(0);
+    await page.click('#btnFormCancel');
+    await expect(page.locator('#formModal')).toBeHidden();
+
+    await page.click('#btnCreateExam');
+    await expect(page.locator('#formModal')).toBeVisible();
+    expect(await panelScrollTop('formModal')).toBe(0);
+    expect(await titleInPanelView('formModal', 'formTitle')).toBe(true);
+    expect(await page.locator('#formTitle').textContent()).toBe('新建考试');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#formModal')).toBeHidden();
+
+    // 编辑考试复用同一弹窗，打开时同样应回到顶部
+    await page.click('#btnCreateExam');
+    await expect(page.locator('#formModal')).toBeVisible();
+    await page.locator('#formModal .modal').evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#formModal')).toBeHidden();
+
+    await page.locator('.exam-card:not(.is-builtin) [data-action="edit"]').first().click();
+    await expect(page.locator('#formModal')).toBeVisible();
+    expect(await panelScrollTop('formModal')).toBe(0);
+    expect(await titleInPanelView('formModal', 'formTitle')).toBe(true);
+    expect(await page.locator('#formTitle').textContent()).toBe('编辑考试');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#formModal')).toBeHidden();
+
+    // 诊断包：隐私首屏较长，滚到底部取消后再次打开不能直接停在底部
+    await page.click('#btnSettings');
+    await page.click('#btnGenerateDiagnosticBundle');
+    await expect(page.locator('#diagnosticBundleModal')).toBeVisible();
+    await page.locator('#diagnosticBundleModal .modal').evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    expect(await panelScrollTop('diagnosticBundleModal')).toBeGreaterThan(0);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#diagnosticBundleModal')).toBeHidden();
+
+    await page.click('#btnGenerateDiagnosticBundle');
+    await expect(page.locator('#diagnosticBundleModal')).toBeVisible();
+    expect(await panelScrollTop('diagnosticBundleModal')).toBe(0);
+    expect(await titleInPanelView('diagnosticBundleModal', 'diagnosticBundleTitle')).toBe(true);
+    expect(await page.locator('#diagnosticBundleTitle').textContent()).toBe('生成诊断包');
+  });
+
   test('prefers-reduced-motion 下无可见动画且功能正常', async () => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.reload();

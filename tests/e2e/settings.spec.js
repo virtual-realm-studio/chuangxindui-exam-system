@@ -386,6 +386,9 @@ test('自动备份设置、查看与恢复备份', async () => {
   });
 
   await page.click('#btnSettings');
+  await expect(
+    page.locator('.setting-card').filter({ hasText: '数据备份' }).locator('.setting-meta p')
+  ).toHaveText('启动时每天自动备份一次 data.json，点击「查看备份」可恢复历史数据。');
   const row = (text) => page.locator('.switch-row').filter({ hasText: text });
   await row('自动备份').click();
   await expect.poll(() => readData(dataDir).autoBackup).toBe(false);

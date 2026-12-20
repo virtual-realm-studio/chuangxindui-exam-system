@@ -4650,6 +4650,14 @@
       state.lastFocused = previous;
     }
     layer.hidden = false;
+    // 每次重新打开都回到顶部，避免沿用上次的滚动位置导致标题与首屏说明不可见
+    if (wasHidden) {
+      var modalPanel = layer.querySelector('.modal');
+      if (modalPanel) {
+        modalPanel.scrollTop = 0;
+        modalPanel.scrollLeft = 0;
+      }
+    }
     layer.classList.remove('is-open');
     // 快速重复开关时重新触发进入动画
     void layer.offsetWidth;
