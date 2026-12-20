@@ -651,6 +651,8 @@
           <input class="input" id="fieldUrl" type="url" maxlength="2000" autocomplete="off" spellcheck="false"
                  inputmode="url" placeholder="https://" aria-describedby="errorUrl" required />
           <p class="field-error" id="errorUrl" hidden></p>
+          <p class="field-hint" id="strictWindowHint" hidden>该考试由考试包导入并启用严格时间窗口，考试地址与时间窗口不可修改；如需调整请重新导出考试包覆盖导入。</p>
+          <p class="field-hint" id="examTimeWindowHint" hidden></p>
           <div class="url-check-row">
             <button type="button" class="btn btn-secondary btn-sm" id="btnCheckUrl">检测连通性</button>
             <span class="url-check-result" id="urlCheckResult" role="status" hidden></span>
@@ -735,6 +737,7 @@
         </button>
       </div>
       <p class="confirm-desc" id="confirmDesc">确定要删除考试「<span class="confirm-name" id="confirmName"></span>」吗？删除后无法恢复。</p>
+      <p class="confirm-window-warning" id="confirmWindowWarning" hidden>该考试带严格时间窗口，删除后不再受该时间窗口约束，需重新导入考试包才能恢复。</p>
       <p class="form-error" id="confirmError" role="alert" hidden></p>
       <div class="modal-foot">
         <button type="button" class="btn btn-secondary" id="btnConfirmCancel">取消</button>
@@ -799,9 +802,16 @@
 
       <div id="packageExportFormView">
         <div class="field">
-          <label for="packageExamSelect">选择考试 <span class="req" aria-hidden="true">*</span></label>
-          <select class="filter-select package-select" id="packageExamSelect"></select>
+          <span class="package-label">选择考试（可多选，1–8 场） <span class="req" aria-hidden="true">*</span></span>
+          <div class="package-exam-list" id="packageExamList" role="group" aria-label="选择要导出的考试"></div>
           <p class="package-empty" id="packageExamEmpty" hidden>还没有自定义考试，请先新建考试</p>
+          <p class="package-hint" id="packageExamLimitHint" hidden>最多选择 8 场考试</p>
+        </div>
+
+        <div class="field">
+          <span class="package-label">逐场时间窗口（可选）</span>
+          <div class="package-window-list" id="packageWindowList"></div>
+          <p class="field-error" id="packageWindowError" hidden></p>
         </div>
 
         <div class="field">
@@ -810,22 +820,7 @@
           <p class="package-hint"><span id="packageDescriptionCount">0</span> / 500</p>
         </div>
 
-        <div class="field">
-          <span class="package-label">建议进入时间段（可选）</span>
-          <div class="package-time-row">
-            <label class="package-time-field" for="packageWindowStart">
-              <span>开始时间</span>
-              <input class="input" id="packageWindowStart" type="datetime-local" />
-            </label>
-            <label class="package-time-field" for="packageWindowEnd">
-              <span>结束时间</span>
-              <input class="input" id="packageWindowEnd" type="datetime-local" />
-            </label>
-          </div>
-          <p class="field-error" id="packageWindowError" hidden></p>
-        </div>
-
-        <p class="package-hint">考试包仅包含所选的一场考试，考试时仍需联网加载考试页面；时间窗口仅作提示，不会阻止考生进入考试。</p>
+        <p class="package-hint">考试包可包含 1–8 场考试，考试时仍需联网加载考试页面；严格时间窗口会在客户端阻止时间窗外进入，但不能替代现场监考与服务器端防篡改。</p>
         <p class="form-error" id="packageExportFormError" role="alert" hidden></p>
         <div class="modal-foot">
           <button type="button" class="btn btn-secondary" id="btnPackageExportCancel">取消</button>

@@ -249,12 +249,12 @@ test.describe('提示音触发路径回归', () => {
     const payload = Buffer.from('dummy-installer-payload-'.repeat(2048));
     const sha512 = crypto.createHash('sha512').update(payload).digest('base64');
     const latestYml = [
-      'version: 2.4.1',
+      'version: 2.5.1',
       'files:',
-      '  - url: fake-2.4.1.exe',
+      '  - url: fake-2.5.1.exe',
       `    sha512: ${sha512}`,
       `    size: ${payload.length}`,
-      'path: fake-2.4.1.exe',
+      'path: fake-2.5.1.exe',
       `sha512: ${sha512}`,
       "releaseDate: '2026-12-19T00:00:00.000Z'",
       ''
@@ -263,7 +263,7 @@ test.describe('提示音触发路径回归', () => {
     updateServer = http.createServer((req, res) => {
       if (req.url === '/config') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ version: '2.4.1', notes: 'test update' }));
+        res.end(JSON.stringify({ version: '2.5.1', notes: 'test update' }));
         return;
       }
       if (req.url.startsWith('/update/latest')) {

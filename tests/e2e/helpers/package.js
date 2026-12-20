@@ -39,51 +39,125 @@ function defaultSettings(overrides) {
   };
 }
 
+function buildHelperExam(options, exam) {
+  const source = exam && typeof exam === 'object' ? exam : {};
+  return {
+    name: source.name || options.examName || '考试包考试',
+    url: source.url || options.examUrl || 'https://package-exam.example.com/',
+    icon: source.icon !== undefined ? source.icon : (options.examIcon || ''),
+    group: source.group !== undefined ? source.group : (options.group || '2026'),
+    tags: Array.isArray(source.tags) ? source.tags.slice() : (Array.isArray(options.tags) ? options.tags.slice() : ['选拔']),
+    favorite: source.favorite === true || options.favorite === true,
+    notes: source.notes !== undefined ? source.notes : (options.notes || ''),
+    patrolEnabled: source.patrolEnabled !== undefined
+      ? source.patrolEnabled
+      : (options.patrolEnabled === undefined ? true : options.patrolEnabled),
+    keyboardLockEnabled: source.keyboardLockEnabled !== undefined
+      ? source.keyboardLockEnabled
+      : (options.keyboardLockEnabled === undefined ? true : options.keyboardLockEnabled),
+    ...(source.extra || {})
+  };
+}
+
+function normalizeHelperWindow(raw) {
+  if (!raw) return null;
+  return {
+    start: raw.start,
+    end: raw.end,
+    mode: raw.mode === 'strict' ? 'strict' : 'advisory'
+  };
+}
+
 function buildPackageParts(options = {}) {
+  const schemaVersion = options.schemaVersion === 3 ? 3 : 2;
   const appVersion = options.appVersion || '2.4.0';
   const installerBuffer = options.installerBuffer || Buffer.concat([Buffer.from('MZ'), Buffer.alloc(4096, 7)]);
-  const exam = {
-    name: options.examName || '考试包考试',
-    url: options.examUrl || 'https://package-exam.example.com/',
-    icon: options.examIcon || '',
-    group: options.group || '2026',
-    tags: Array.isArray(options.tags) ? options.tags.slice() : ['选拔'],
-    favorite: options.favorite === true,
-    notes: options.notes || '',
-    patrolEnabled: options.patrolEnabled === undefined ? true : options.patrolEnabled,
-    keyboardLockEnabled: options.keyboardLockEnabled === undefined ? true : options.keyboardLockEnabled,
-    ...(options.examExtra || {})
-  };
+  const exam = buildHelperExam(options, options.exam);
   const packageId = options.packageId || crypto.randomUUID();
-  const payload = {
-    format: 'cxdexam-package',
-    version: 2,
-    schemaVersion: 2,
-    app: '创新队考试系统',
-    exportedAt: options.exportedAt || new Date().toISOString(),
-    package: {
-      packageId,
-      appVersion,
-      minClientVersion: options.minClientVersion || appVersion,
-      description: options.description === undefined ? '' : options.description,
-      timeWindow: options.timeWindow === undefined ? null : options.timeWindow,
-      entry: {
-        examIndex: 0,
-        examName: exam.name,
-        examUrl: exam.url
-      },
-      installer: {
-        file: examPackage.installerRelativePath(appVersion),
-        originalName: examPackage.installerOriginalName(appVersion),
-        version: appVersion,
-        size: installerBuffer.length,
-        sha256: examPackage.sha256Hex(installerBuffer),
-        sha512: examPackage.sha512Hex(installerBuffer)
-      }
-    },
-    settings: defaultSettings(options.settings),
-    exams: [exam]
+  const installer = {
+    file: examPackage.installerRelativePath(appVersion),
+    originalName: examPackage.installerOriginalName(appVersion),
+    version: appVersion,
+    size: installerBuffer.length,
+    sha256: examPackage.sha256Hex(installerBuffer),
+    sha512: examPackage.sha512Hex(installerBuffer)
   };
+  let payload;
+  if (schemaVersion === 3) {
+    const exams = Array.isArray(options.exams) && options.exams.length
+      ? options.exams.map((item) => buildHelperExam(options, item))
+      : [exam];
+    let sessions;
+    if (Array.isArray(options.sessions)) {
+      sessions = options.sessions.map((item, index) => {
+        const examIndex = Number.isInteger(item.examIndex) ? item.examIndex : index;
+        const target = exams[examIndex] || exam;
+        let win = null;
+        if (item.window !== undefined) {
+          win = normalizeHelperWindow(item.window);
+        } else if (item.start || item.end) {
+          win = normalizeHelperWindow({ start: item.start, end: item.end, mode: item.mode });
+        }
+        return {
+          sessionId: item.sessionId || crypto.randomUUID(),
+          examIndex,
+          examName: item.examName !== undefined ? item.examName : target.name,
+          examUrl: item.examUrl !== undefined ? item.examUrl : target.url,
+          window: win
+        };
+      });
+    } else {
+      sessions = exams.map((item, index) => ({
+        sessionId: (Array.isArray(options.sessionIds) && options.sessionIds[index]) || crypto.randomUUID(),
+        examIndex: index,
+        examName: item.name,
+        examUrl: item.url,
+        window: index === 0 && options.timeWindow
+          ? normalizeHelperWindow(options.timeWindow)
+          : (Array.isArray(options.windows) ? normalizeHelperWindow(options.windows[index]) : null)
+      }));
+    }
+    payload = {
+      format: 'cxdexam-package',
+      version: 3,
+      schemaVersion: 3,
+      app: '创新队考试系统',
+      exportedAt: options.exportedAt || new Date().toISOString(),
+      package: {
+        packageId,
+        appVersion,
+        minClientVersion: options.minClientVersion || '2.5.0',
+        description: options.description === undefined ? '' : options.description,
+        sessions,
+        installer
+      },
+      settings: defaultSettings(options.settings),
+      exams
+    };
+  } else {
+    payload = {
+      format: 'cxdexam-package',
+      version: 2,
+      schemaVersion: 2,
+      app: '创新队考试系统',
+      exportedAt: options.exportedAt || new Date().toISOString(),
+      package: {
+        packageId,
+        appVersion,
+        minClientVersion: options.minClientVersion || appVersion,
+        description: options.description === undefined ? '' : options.description,
+        timeWindow: options.timeWindow === undefined ? null : options.timeWindow,
+        entry: {
+          examIndex: 0,
+          examName: exam.name,
+          examUrl: exam.url
+        },
+        installer
+      },
+      settings: defaultSettings(options.settings),
+      exams: [exam]
+    };
+  }
   if (typeof options.editPayload === 'function') {
     options.editPayload(payload);
   }

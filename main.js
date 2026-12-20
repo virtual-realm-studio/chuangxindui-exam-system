@@ -27,6 +27,7 @@ const updateWindow = require('./update-window');
 const { checkUrlReachable, describeNetworkError } = require('./net-diagnostics');
 const { systemSound } = require('./system-sound');
 const examPackage = require('./exam-package');
+const timeWindow = require('./time-window');
 const diagnosticBundle = require('./diagnostic-bundle');
 const diagnosticState = require('./diagnostic-state');
 
@@ -2215,6 +2216,12 @@ async function startPractice(examId) {
   if (!policy.patrolEnabled || !policy.keyboardLockEnabled) {
     detailLines.push('当前防作弊策略有项目已关闭，彩排不会模拟对应拦截；建议正式考试前在设置中开启。');
   }
+  const practiceTimeWindow = store.resolveExamTimeWindow(exam);
+  if (practiceTimeWindow) {
+    detailLines.push(
+      `正式考试时间窗口：${formatWindowModeLabel(practiceTimeWindow.mode)} ${timeWindow.formatWindowRange(practiceTimeWindow)}；设备彩排不受时间窗口限制。`
+    );
+  }
   if (notes) {
     detailLines.push('', `考前须知：${notes}`);
   }
@@ -2501,19 +2508,97 @@ async function resumeExamFromSession(record) {
   if (!result || !result.ok) {
     // 启动失败或被硬阻断时保留会话，条件满足后可在有效期内再次尝试
     showHomeWindow();
-    if (result && result.error) {
+    if (result && result.error && !result.windowBlocked) {
       showErrorDialog('无法重开考试', result.error, diagnosticErrorOptions('exam-start'));
     }
   }
   return result;
 }
 
+function resolveTrustedTimeForExam(exam) {
+  const stub = E2E_MODE && global.__examE2E ? global.__examE2E.trustedTimeStub : null;
+  const override = typeof stub === 'function'
+    ? stub
+    : (stub && typeof stub === 'object' ? () => stub : undefined);
+  return timeWindow.resolveTrustedNow(exam, { override });
+}
+
+function formatWindowModeLabel(mode) {
+  return mode === 'strict' ? '严格' : '建议';
+}
+
+// 严格时间窗口阻止对话框：不提供「继续开考」，关闭后停留主界面
+async function showExamWindowBlockedDialog(exam, window, reason, trusted) {
+  const homeWin = getHomeWindow();
+  if (!homeWin || !homeWin.isVisible()) {
+    showHomeWindow();
+  }
+  const parent = getHomeWindow();
+  const isUnavailable = reason === 'time-unavailable';
+  const title = isUnavailable ? '无法校准考试时间' : '不在考试时间窗口内';
+  const message = isUnavailable
+    ? '无法获取考试站点的可信时间，暂时无法进入严格时间窗口考试'
+    : reason === 'before-start'
+      ? '考试尚未开始'
+      : '考试已结束';
+  const detailLines = [
+    `考试：${exam.name || ''}`,
+    `时间窗口：${timeWindow.formatWindowRange(window)}（严格）`
+  ];
+  if (trusted && trusted.ok) {
+    detailLines.push(`当前可信时间：${timeWindow.formatTrustedTime(trusted.serverTime)}`);
+  } else {
+    const reasonText = trusted && trusted.reason === 'timeout'
+      ? '请求超时'
+      : trusted && trusted.reason === 'no-date'
+        ? '考试站点未返回 Date 响应头'
+        : trusted && trusted.reason === 'invalid-date'
+          ? '考试站点返回的 Date 响应头无法识别'
+          : '网络不可用或请求失败';
+    detailLines.push(`当前可信时间：无法获取（${reasonText}）`);
+  }
+  detailLines.push('请在规定时间内进入；如时间有误请联系组织者。');
+  if (trusted && trusted.ok && trusted.skewExceeded) {
+    const minutes = Math.max(1, Math.round(Math.abs(trusted.skewMs) / 60000));
+    detailLines.push(`本机时间与考试站点相差约 ${minutes} 分钟，已按考试站点时间判断，请校准系统时间`);
+  }
+  const options = {
+    type: isUnavailable ? 'warning' : 'info',
+    title,
+    message,
+    detail: detailLines.join('\n'),
+    buttons: ['我知道了'],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true
+  };
+  try {
+    if (parent) {
+      await dialog.showMessageBox(parent, options);
+    } else {
+      await dialog.showMessageBox(options);
+    }
+  } catch (err) {
+    console.warn('[main] 显示时间窗口阻止提示失败：', err && err.message ? err.message : err);
+  }
+  return title;
+}
+
 async function startExam(id, options) {
   const opts = options && typeof options === 'object' ? options : {};
   const resumeExam = opts.resumeExam && typeof opts.resumeExam === 'object' ? opts.resumeExam : null;
-  const exam = resumeExam || store.listExams().find((item) => item.id === id);
+  let exam = resumeExam || store.listExams().find((item) => item.id === id);
   if (!exam) {
     return { ok: false, error: '考试不存在' };
+  }
+  if (resumeExam) {
+    // 重开时从本机考试记录补回时间窗口（会话本身不保存窗口）
+    const allExams = store.listExams();
+    const stored = allExams.find((item) => item.id === resumeExam.id) ||
+      allExams.find((item) => !item.builtin && item.url === resumeExam.url);
+    if (stored) {
+      exam = { ...resumeExam, timeWindow: stored.timeWindow || null };
+    }
   }
 
   if (isPracticeActive()) {
@@ -2542,6 +2627,101 @@ async function startExam(id, options) {
     return { ok: false, error: message };
   }
 
+  // 时间窗口：advisory 仅提示；strict 以考试站点 Date 响应头为准，窗口外阻止进入
+  const resolvedWindow = store.resolveExamTimeWindow(exam);
+  let windowAudit = null;
+  let resumeException = false;
+  if (resolvedWindow) {
+    if (resolvedWindow.mode === 'advisory') {
+      const startMs = Date.parse(resolvedWindow.start);
+      const endMs = Date.parse(resolvedWindow.end);
+      const localNow = Date.now();
+      if (Number.isFinite(startMs) && Number.isFinite(endMs) && (localNow < startMs || localNow > endMs)) {
+        const homeWin = getHomeWindow();
+        const parent = homeWin && homeWin.isVisible() ? homeWin : null;
+        const advisoryOptions = {
+          type: 'info',
+          title: '建议进入时间段',
+          message: `当前不在建议进入时间段（${timeWindow.formatWindowRange(resolvedWindow)}），仍可继续开考。`,
+          buttons: ['我知道了，继续开考'],
+          defaultId: 0,
+          noLink: true
+        };
+        try {
+          if (parent) {
+            await dialog.showMessageBox(parent, advisoryOptions);
+          } else {
+            await dialog.showMessageBox(advisoryOptions);
+          }
+        } catch (err) {
+          console.warn('[main] 显示建议进入时间段提示失败：', err && err.message ? err.message : err);
+        }
+      }
+    } else if (resolvedWindow.mode === 'strict') {
+      const startMs = Date.parse(resolvedWindow.start);
+      const endMs = Date.parse(resolvedWindow.end);
+      const resumeStartedAt = opts.from === 'resume' && opts.resumeSession
+        ? Number(opts.resumeSession.startedAt)
+        : 0;
+      if (
+        opts.from === 'resume' &&
+        Number.isFinite(resumeStartedAt) &&
+        resumeStartedAt >= startMs &&
+        resumeStartedAt <= endMs
+      ) {
+        // 异常重开豁免：原 startedAt 在窗口内且仍在 24 小时 TTL 内，即使当前已过结束时间或无法校时也允许重开
+        resumeException = true;
+        windowAudit = {
+          windowMode: 'strict',
+          timeSource: 'resume-exception',
+          skewMs: null,
+          windowResumeException: true,
+          resumeSessionStartedAt: resumeStartedAt
+        };
+      } else {
+        const trusted = await resolveTrustedTimeForExam(exam);
+        const evaluation = trusted.ok ? timeWindow.evaluateWindow(resolvedWindow, trusted.serverTime) : null;
+        const blockedReason = !trusted.ok
+          ? 'time-unavailable'
+          : (evaluation && evaluation.valid && !evaluation.inWindow ? evaluation.reason : '');
+        if (!trusted.ok || blockedReason) {
+          const checkedAt = Date.now();
+          store.recordAudit('exam-window-blocked', {
+            examId: exam.id || '',
+            examName: exam.name || '',
+            mode: 'strict',
+            reason: blockedReason || 'time-unavailable',
+            windowStart: resolvedWindow.start,
+            windowEnd: resolvedWindow.end,
+            checkedAt,
+            serverTime: trusted.ok ? trusted.serverTime : null,
+            timeSource: trusted.ok ? 'exam-server' : 'unavailable',
+            skewMs: trusted.ok ? trusted.skewMs : null,
+            ...(opts.packageId ? { packageId: opts.packageId } : {})
+          });
+          const title = await showExamWindowBlockedDialog(
+            exam,
+            resolvedWindow,
+            blockedReason || 'time-unavailable',
+            trusted
+          );
+          return {
+            ok: false,
+            blocked: true,
+            windowBlocked: true,
+            error: title,
+            windowReason: blockedReason || 'time-unavailable'
+          };
+        }
+        windowAudit = {
+          windowMode: 'strict',
+          timeSource: 'exam-server',
+          skewMs: trusted.skewMs
+        };
+      }
+    }
+  }
+
   const skipConfirm = opts.skipConfirm === true || store.getSkipExamConfirm();
   const notes = typeof exam.notes === 'string' ? exam.notes.trim() : '';
   const policy = store.resolveExamPolicy(exam);
@@ -2560,6 +2740,16 @@ async function startExam(id, options) {
       '· 组织者应急退出：Ctrl+Alt+Shift+Q 或托盘菜单「组织者应急退出」',
       '· 按 F11 切换全屏 / 退出全屏'
     ];
+    if (resolvedWindow && resolvedWindow.mode === 'strict') {
+      detailLines.push(`时间窗口：严格，${timeWindow.formatWindowRange(resolvedWindow)}（当前在时间窗口内）`);
+      if (windowAudit && typeof windowAudit.skewMs === 'number') {
+        const skewAbs = Math.abs(windowAudit.skewMs);
+        if (skewAbs > timeWindow.CLOCK_SKEW_LIMIT_MS) {
+          const minutes = Math.max(1, Math.round(skewAbs / 60000));
+          detailLines.push(`本机时间与考试站点相差约 ${minutes} 分钟，已按考试站点时间判断，请校准系统时间`);
+        }
+      }
+    }
     if (notes) {
       detailLines.push('', '考前须知：', notes);
     }
@@ -2674,7 +2864,9 @@ async function startExam(id, options) {
             ? 'resume'
             : skipConfirm
               ? 'skip-confirm'
-              : 'dialog'
+              : 'dialog',
+      ...(windowAudit || {}),
+      ...(opts.packageId ? { packageId: opts.packageId } : {})
     });
 
     // 记录最近使用时间，供「最近使用」排序；内置考试固定置顶无需记录
@@ -3181,24 +3373,37 @@ async function exportExamPackageFromUi(payload) {
   if (!customExams.length) {
     return { ok: false, error: examPackage.EXPORT_ERRORS.noExam };
   }
-  const exam = customExams.find((item) => item.id === examId);
-  if (!exam) {
-    return { ok: false, error: '请选择要导出的考试' };
-  }
-
   const description = typeof input.description === 'string' ? input.description : '';
   if (Array.from(description).length > 500) {
     return { ok: false, error: '考试说明不能超过 500 个字符' };
   }
-  const windowResult = store.normalizeExportTimeWindow(input.start, input.end);
-  if (!windowResult.ok) {
-    return { ok: false, error: windowResult.error };
+  const sessionInput = Array.isArray(input.sessions)
+    ? input.sessions
+    : (examId ? [{
+      examId,
+      start: input.start,
+      end: input.end,
+      mode: input.mode
+    }] : []);
+  if (!sessionInput.length) {
+    return { ok: false, error: '请至少选择一场考试' };
+  }
+  if (sessionInput.length > store.PACKAGE_MAX_SESSIONS) {
+    return { ok: false, error: `最多选择 ${store.PACKAGE_MAX_SESSIONS} 场考试` };
+  }
+  const resolvedSessions = store.resolveExportSessions({
+    sessions: sessionInput,
+    description
+  });
+  if (!resolvedSessions.ok) {
+    return { ok: false, error: resolvedSessions.error };
   }
 
   const appVersion = app.getVersion();
+  const examNames = resolvedSessions.exams.map((item) => item.name);
   const defaultPath = path.join(
     app.getPath('documents'),
-    examPackage.buildDefaultPackageFileName(exam.name, appVersion)
+    examPackage.buildPackageFileName(examNames, appVersion)
   );
   const saveOptions = {
     title: '导出考试包',
@@ -3229,10 +3434,8 @@ async function exportExamPackageFromUi(payload) {
   try {
     const result = await examPackage.exportExamPackage({
       appVersion,
-      examId,
+      sessions: sessionInput,
       description,
-      start: input.start,
-      end: input.end,
       targetPath,
       fetchImpl: net.fetch.bind(net),
       allowInsecureHttp: E2E_MODE || process.env.EXAM_ALLOW_INSECURE_PACKAGE_FEED === '1',
@@ -3245,20 +3448,30 @@ async function exportExamPackageFromUi(payload) {
       signal: controller.signal,
       corruptVerifyForTest: E2E_MODE && process.env.EXAM_PACKAGE_TEST_CORRUPT === '1'
     });
+    const firstSessionExamId = sessionInput[0] && typeof sessionInput[0].examId === 'string'
+      ? sessionInput[0].examId
+      : '';
     store.recordAudit('exam-package-export', {
-      examId: result.examId,
+      examId: result.examId || examId || firstSessionExamId,
       examName: result.examName,
       appVersion: result.appVersion,
       packageId: result.packageId,
       bytes: result.bytes,
-      hasTimeWindow: result.hasTimeWindow
+      hasTimeWindow: result.hasTimeWindow,
+      schemaVersion: 3,
+      sessionCount: result.sessionCount,
+      strictWindowCount: result.strictWindowCount,
+      sessionIds: result.sessionIds || [],
+      examNames: result.examNames || []
     });
     return {
       ok: true,
       path: result.path,
       fileName: path.basename(result.path),
       appVersion: result.appVersion,
-      examName: result.examName
+      examName: result.examName,
+      sessionCount: result.sessionCount,
+      examNames: result.examNames || []
     };
   } catch (err) {
     if (err && err.code === 'cancelled') {
@@ -3385,13 +3598,19 @@ async function importExamPackageFromCliInner(packagePath, options) {
     showHomeWindow();
     await waitForHomeVisible();
     const parent = getHomeWindow();
+    const sessionDetailLines = parsed.sessions.map((session, index) => {
+      const windowText = session.window
+        ? `${formatWindowModeLabel(session.window.mode)} ${timeWindow.formatWindowRange(session.window)}`
+        : '未设置';
+      return `${index + 1}. ${session.examName}\n   网址：${session.examUrl}\n   时间窗口：${windowText}`;
+    });
     const confirmOptions = {
       type: 'question',
       title: '导入考试包',
       message: '本机已有自定义考试，请选择导入方式',
       detail: [
-        `包内考试：${parsed.exam.name}`,
-        `考试地址：${parsed.exam.url}`,
+        `包内场次：${parsed.sessions.length} 场`,
+        ...sessionDetailLines,
         `本机现有自定义考试：${existingCustom.length} 个`,
         '',
         '覆盖：只保留考试包内的考试，现有自定义考试将被移除（内置考试保留）。',
@@ -3426,51 +3645,79 @@ async function importExamPackageFromCliInner(packagePath, options) {
     return { ok: false, error };
   }
 
+  const sessionCount = parsed.sessions.length;
+  const strictWindowCount = parsed.sessions.filter(
+    (session) => session.window && session.window.mode === 'strict'
+  ).length;
+  const examNames = result.exams.map((item) => item.name);
   store.recordAudit('exam-package-import', {
     source,
     mode,
     packageId: parsed.packageId,
     examName: result.exam.name,
-    appVersion: parsed.appVersion
+    appVersion: parsed.appVersion,
+    schemaVersion: parsed.schemaVersion || 2,
+    sessionCount,
+    strictWindowCount,
+    examNames,
+    sessionIds: parsed.sessions.map((session) => session.sessionId)
   });
   applyRuntimeSettings();
   sendToHome('home:refresh-state');
 
-  const timeWindow = parsed.timeWindow;
-  if (timeWindow) {
-    const startMs = Date.parse(timeWindow.start);
-    const endMs = Date.parse(timeWindow.end);
-    const now = Date.now();
-    if (Number.isFinite(startMs) && Number.isFinite(endMs) && (now < startMs || now > endMs)) {
-      const parent = getHomeWindow();
-      const windowOptions = {
-        type: 'info',
-        title: '建议进入时间段',
-        message: `当前不在建议进入时间段（${timeWindow.start} 至 ${timeWindow.end}），仍可继续开考。`,
-        buttons: ['我知道了，继续开考'],
-        defaultId: 0,
-        noLink: true
-      };
-      try {
-        if (parent) {
-          await dialog.showMessageBox(parent, windowOptions);
-        } else {
-          await dialog.showMessageBox(windowOptions);
-        }
-      } catch (err) {
-        console.warn('[main] 显示建议进入时间段提示失败：', err && err.message ? err.message : err);
+  const importedExam = result.exam;
+
+  if (sessionCount > 1) {
+    // 多场次包：不自动进入，回到主界面并提示一次场次列表
+    showHomeWindow();
+    const parent = getHomeWindow();
+    const detailLines = parsed.sessions.map((session, index) => {
+      const windowText = session.window
+        ? `${formatWindowModeLabel(session.window.mode)} ${timeWindow.formatWindowRange(session.window)}`
+        : '未设置';
+      return `${index + 1}. ${session.examName}\n网址：${session.examUrl}\n时间窗口：${windowText}`;
+    });
+    const infoOptions = {
+      type: 'info',
+      title: '考试包已导入',
+      message: `已导入 ${sessionCount} 场考试，请在主界面选择本场考试进入。`,
+      detail: detailLines.join('\n'),
+      buttons: ['知道了'],
+      defaultId: 0,
+      noLink: true
+    };
+    try {
+      if (parent) {
+        await dialog.showMessageBox(parent, infoOptions);
+      } else {
+        await dialog.showMessageBox(infoOptions);
       }
+    } catch (err) {
+      console.warn('[main] 显示多场次导入提示失败：', err && err.message ? err.message : err);
     }
+    return {
+      ok: true,
+      mode,
+      exam: importedExam,
+      exams: result.exams,
+      examName: importedExam.name,
+      examNames,
+      packageId: parsed.packageId,
+      sessionCount,
+      multiSession: true,
+      startResult: null
+    };
   }
 
-  const importedExam = result.exam;
   const started = await startExam(importedExam.id, {
     skipConfirm: true,
-    from: 'package'
+    from: 'package',
+    packageId: parsed.packageId
   });
+  const windowBlocked = Boolean(started && started.windowBlocked);
   if (!started || !started.ok) {
     showHomeWindow();
-    if (started && started.error) {
+    if (started && started.error && !windowBlocked) {
       showErrorDialog('无法进入考试', started.error, diagnosticErrorOptions('exam-start'));
     }
   }
@@ -3478,8 +3725,13 @@ async function importExamPackageFromCliInner(packagePath, options) {
     ok: true,
     mode,
     exam: importedExam,
+    exams: result.exams,
     examName: importedExam.name,
+    examNames,
     packageId: parsed.packageId,
+    sessionCount,
+    multiSession: false,
+    windowBlocked,
     startResult: started
   };
 }
@@ -4040,6 +4292,9 @@ if (E2E_MODE) {
     },
     setDisplaysOverride: (list) => {
       e2eDisplaysOverride = Array.isArray(list) ? list.slice() : null;
+    },
+    setTrustedTimeStub: (value) => {
+      global.__examE2E.trustedTimeStub = value === undefined ? null : value;
     },
     requestEmergencyExit: () => requestEmergencyExit(),
     requestPracticeExit: () => requestPracticeExit(),
@@ -4688,7 +4943,7 @@ async function processSecondInstance(args) {
     startExamByTarget(cli.exam, { skipConfirm: true, from: 'cli' }).then((result) => {
       if (!result || !result.ok) {
         showHomeWindow();
-        if (result && result.error) {
+        if (result && result.error && !result.windowBlocked) {
           showErrorDialog('无法进入考试', result.error, diagnosticErrorOptions('exam-start'));
         }
       }
@@ -4951,7 +5206,7 @@ if (ensureAdministrator()) {
             .then((result) => {
               if (!result || !result.ok) {
                 showHomeWindow();
-                if (result && result.error) {
+                if (result && result.error && !result.windowBlocked) {
                   showErrorDialog('无法进入考试', result.error, diagnosticErrorOptions('exam-start'));
                 }
               }

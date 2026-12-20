@@ -748,7 +748,7 @@ test('设置页入口、隐私说明、旧版导出文案与完整生成（脱�
   expect(saveDialog).toBeTruthy();
   const documentsDir = await app.evaluate(({ app: electronApp }) => electronApp.getPath('documents'));
   expect(path.dirname(saveDialog.defaultPath)).toBe(documentsDir);
-  expect(path.basename(saveDialog.defaultPath)).toMatch(/^创新队诊断包-v2\.4\.0-\d{8}-\d{6}\.zip$/);
+  expect(path.basename(saveDialog.defaultPath)).toMatch(/^创新队诊断包-v2\.5\.0-\d{8}-\d{6}\.zip$/);
   expect(saveDialog.filters[0].extensions).toEqual(['zip']);
   expect(saveDialog.properties).toContain('showOverwriteConfirmation');
 
@@ -772,7 +772,7 @@ test('设置页入口、隐私说明、旧版导出文案与完整生成（脱�
   expect(manifest.format).toBe('cxddiagnostic');
   expect(manifest.version).toBe(1);
   expect(manifest.schemaVersion).toBe(1);
-  expect(manifest.appVersion).toBe('2.4.0');
+  expect(manifest.appVersion).toBe('2.5.0');
   expect(manifest.timezone).toBe('Asia/Shanghai');
   expect(manifest.trigger).toBe('settings');
   expect(manifest.errorCategory).toBe(null);
@@ -835,7 +835,7 @@ test('设置页入口、隐私说明、旧版导出文案与完整生成（脱�
 
   const systemInfo = JSON.parse(textOf(files, 'system-info.json'));
   expect(systemInfo.os.platform).toBe(process.platform);
-  expect(systemInfo.app.version).toBe('2.4.0');
+  expect(systemInfo.app.version).toBe('2.5.0');
   expect(systemInfo.app.buildType).toBeDefined();
   expect(systemInfo.update.channel).toBe('stable');
   expect(systemInfo.network).toHaveProperty('online');
@@ -889,7 +889,7 @@ test('设置页入口、隐私说明、旧版导出文案与完整生成（脱�
   const readme = textOf(files, 'README.txt');
   for (const snippet of [
     '生成时间（Asia/Shanghai）',
-    '应用版本：v2.4.0',
+    '应用版本：v2.5.0',
     'SHA256SUMS.txt',
     'Get-FileHash -Algorithm SHA256',
     '不会自动上传',
@@ -932,7 +932,7 @@ test('设置页入口、隐私说明、旧版导出文案与完整生成（脱�
   for (const placeholder of ['<USER_HOME>', '<USER>', '<COMPUTERNAME>', '<IP>', '<MAC>', '<HOST>', '<REDACTED>']) {
     expect(allText).toContain(placeholder);
   }
-  expect(allText).toContain('2.4.0');
+  expect(allText).toContain('2.5.0');
   expect(allText).toContain('ERR_CONNECTION_TIMED_OUT');
   expect(systemInfo.app.chromium).toMatch(/^\d+\.\d+\.\d+\.\d+$/);
   expect(allText).toContain(systemInfo.app.chromium);

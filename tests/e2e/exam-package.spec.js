@@ -41,7 +41,7 @@ const examPackage = require('../../exam-package');
 
 function startMockUpdateServer(options = {}) {
   const mode = options.mode || 'ok';
-  const appVersion = options.version || '2.4.0';
+  const appVersion = options.version || '2.5.0';
   const installer = options.installerBuffer || Buffer.concat([Buffer.from('MZ'), Buffer.alloc(8192, 3)]);
   const sha512Hex = examPackage.sha512Hex(installer);
   const sha512Base64 = Buffer.from(sha512Hex, 'hex').toString('base64');
@@ -75,7 +75,7 @@ function startMockUpdateServer(options = {}) {
         res.end('missing');
         return;
       }
-      const lines = ['version: ' + (mode === 'latest-version-mismatch' ? '2.5.0' : appVersion)];
+      const lines = ['version: ' + (mode === 'latest-version-mismatch' ? '2.6.0' : appVersion)];
       lines.push('path: installer.exe');
       if (mode !== 'latest-missing') {
         lines.push('sha512: ' + sha512Base64);
@@ -238,14 +238,20 @@ test.describe('考试包数据层与导出模块', () => {
       },
       () => {
         const built = store.buildExamPackagePayload({
-          examId: 'e1',
+          sessions: [
+            {
+              examId: 'e1',
+              start: '2026-12-20T09:00:00+08:00',
+              end: '2026-12-20T11:00:00+08:00',
+              mode: 'strict'
+            }
+          ],
           description: '说明\r\n第二行',
-          timeWindow: { start: '2026-12-20T09:00:00+08:00', end: '2026-12-20T11:00:00+08:00' },
-          appVersion: '2.4.0',
+          appVersion: '2.5.0',
           installer: {
-            file: examPackage.installerRelativePath('2.4.0'),
+            file: examPackage.installerRelativePath('2.5.0'),
             originalName: 'orig.exe',
-            version: '2.4.0',
+            version: '2.5.0',
             size: 10,
             sha256: 'a'.repeat(64),
             sha512: 'b'.repeat(128)
@@ -254,9 +260,24 @@ test.describe('考试包数据层与导出模块', () => {
         expect(built.ok).toBe(true);
         const payload = built.payload;
         expect(payload.format).toBe('cxdexam-package');
-        expect(payload.version).toBe(2);
-        expect(payload.schemaVersion).toBe(2);
-        expect(payload.package.appVersion).toBe('2.4.0');
+        expect(payload.version).toBe(3);
+        expect(payload.schemaVersion).toBe(3);
+        expect(payload.package.appVersion).toBe('2.5.0');
+        expect(payload.package.minClientVersion).toBe('2.5.0');
+        expect(payload.package.timeWindow).toBeUndefined();
+        expect(payload.package.entry).toBeUndefined();
+        expect(payload.package.sessions).toHaveLength(1);
+        expect(payload.package.sessions[0]).toMatchObject({
+          examIndex: 0,
+          examName: '考试一',
+          examUrl: 'https://exam.example.com/a',
+          window: {
+            start: '2026-12-20T09:00:00+08:00',
+            end: '2026-12-20T11:00:00+08:00',
+            mode: 'strict'
+          }
+        });
+        expect(typeof payload.package.sessions[0].sessionId).toBe('string');
         expect(payload.exams).toHaveLength(1);
         expect(payload.exams[0]).toEqual({
           name: '考试一',
@@ -288,9 +309,12 @@ test.describe('考试包数据层与导出模块', () => {
         });
         expect(payload.package.description).toBe('说明\n第二行');
 
-        const parsed = store.parseExamPackageFile(JSON.stringify(payload), { currentVersion: '2.4.0' });
+        const parsed = store.parseExamPackageFile(JSON.stringify(payload), { currentVersion: '2.5.0' });
         expect(parsed.ok).toBe(true);
+        expect(parsed.schemaVersion).toBe(3);
         expect(parsed.exam.name).toBe('考试一');
+        expect(parsed.sessions).toHaveLength(1);
+        expect(parsed.sessions[0].window.mode).toBe('strict');
 
         // 2.4.0 日常入口遇到包配置时引导使用一键开考
         const guide = store.parseProfileFile(JSON.stringify(payload));
@@ -301,12 +325,13 @@ test.describe('考试包数据层与导出模块', () => {
         const legacy = legacy230ParseProfile(JSON.stringify(payload));
         expect(legacy).toEqual({ ok: false, error: '不是有效的创新队考试配置方案' });
 
-        // 旧 .cxdprofile v1 导出结构保持不变，不含 schemaVersion
+        // 旧 .cxdprofile v1 导出结构保持不变，不含 schemaVersion，不写入 timeWindow
         const profile = store.buildProfilePayload();
         expect(profile.ok).toBe(true);
         expect(profile.payload.format).toBe('cxdprofile');
         expect(profile.payload.version).toBe(1);
         expect(profile.payload.schemaVersion).toBeUndefined();
+        expect(JSON.stringify(profile.payload)).not.toContain('timeWindow');
         expect(store.parseProfileFile(JSON.stringify(profile.payload)).ok).toBe(true);
 
         // .cxdkh 解析保持不变
@@ -377,12 +402,30 @@ test.describe('考试包数据层与导出模块', () => {
     };
 
     const high = JSON.parse(JSON.stringify(base));
-    high.schemaVersion = 3;
-    high.version = 3;
+    high.schemaVersion = 4;
+    high.version = 4;
     expect(store.parseExamPackageFile(JSON.stringify(high))).toEqual({
       ok: false,
       error: '考试包版本过高，请升级创新队考试系统后重试。'
     });
+
+    // schema 2 的 timeWindow 映射为单场 + advisory
+    const legacyWindow = JSON.parse(JSON.stringify(base));
+    legacyWindow.package.timeWindow = {
+      start: '2026-12-20T09:00:00+08:00',
+      end: '2026-12-20T11:00:00+08:00'
+    };
+    const parsedLegacy = store.parseExamPackageFile(JSON.stringify(legacyWindow), { currentVersion: '2.5.0' });
+    expect(parsedLegacy.ok).toBe(true);
+    expect(parsedLegacy.schemaVersion).toBe(2);
+    expect(parsedLegacy.sessions).toHaveLength(1);
+    expect(parsedLegacy.sessions[0].sessionId).toBe('legacy-0');
+    expect(parsedLegacy.sessions[0].window).toEqual({
+      start: '2026-12-20T09:00:00+08:00',
+      end: '2026-12-20T11:00:00+08:00',
+      mode: 'advisory'
+    });
+    expect(parsedLegacy.timeWindow.mode).toBe('advisory');
 
     const badFormat = JSON.parse(JSON.stringify(base));
     badFormat.format = 'cxdprofile';
@@ -611,12 +654,12 @@ test.describe('考试包数据层与导出模块', () => {
       // schemaVersion 过高
       const tooHigh = repackWithEdits(entries, {
         editConfig(payload) {
-          payload.schemaVersion = 3;
-          payload.version = 3;
+          payload.schemaVersion = 4;
+          payload.version = 4;
         },
         editManifest(manifest) {
-          manifest.schemaVersion = 3;
-          manifest.version = 3;
+          manifest.schemaVersion = 4;
+          manifest.version = 4;
         }
       });
       const highDir = path.join(dir, 'high');
@@ -677,11 +720,16 @@ test.describe('考试包数据层与导出模块', () => {
       const outPath = path.join(dir, 'out.zip');
       const stages = [];
       const exported = await examPackage.exportExamPackage({
-        appVersion: '2.4.0',
-        examId: 'e1',
+        appVersion: '2.5.0',
+        sessions: [
+          {
+            examId: 'e1',
+            start: '2026-12-20T09:00:00+08:00',
+            end: '2026-12-20T11:00:00+08:00',
+            mode: 'strict'
+          }
+        ],
         description: '导出说明',
-        start: '2026-12-20T09:00:00+08:00',
-        end: '2026-12-20T11:00:00+08:00',
         targetPath: outPath,
         fetchImpl: global.fetch,
         serverUrl: server.url,
@@ -706,7 +754,7 @@ test.describe('考试包数据层与导出模块', () => {
           'exam-package.cxdprofile',
           'README.txt',
           'SHA256SUMS.txt',
-          'installer/ChuangxinExamSystem-Setup-2.4.0.exe'
+          'installer/ChuangxinExamSystem-Setup-2.5.0.exe'
         ].sort()
       );
       // cmd 纯 ASCII；ps1 与 README 为 UTF-8 BOM
@@ -714,29 +762,37 @@ test.describe('考试包数据层与导出模块', () => {
       expect(Array.from(zip.files.get('start-exam.ps1').subarray(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
       expect(Array.from(zip.files.get('README.txt').subarray(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
       const manifest = examPackage.parseManifest(zip.files.get('exam-package.json').toString('utf8'));
-      expect(manifest.appVersion).toBe('2.4.0');
-      expect(manifest.minClientVersion).toBe('2.4.0');
+      expect(manifest.schemaVersion).toBe(3);
+      expect(manifest.appVersion).toBe('2.5.0');
+      expect(manifest.minClientVersion).toBe('2.5.0');
       expect(manifest.installer.originalName).toBe('installer.exe');
+      expect(manifest.sessions).toHaveLength(1);
+      expect(manifest.sessions[0].window.mode).toBe('strict');
       const config = JSON.parse(zip.files.get('exam-package.cxdprofile').toString('utf8'));
       expect(config.format).toBe('cxdexam-package');
-      expect(config.version).toBe(2);
-      expect(config.schemaVersion).toBe(2);
+      expect(config.version).toBe(3);
+      expect(config.schemaVersion).toBe(3);
       expect(config.exams).toHaveLength(1);
       expect(config.exams[0].name).toBe('导出考试');
+      expect(config.package.sessions).toHaveLength(1);
+      expect(config.package.sessions[0].window.mode).toBe('strict');
       expect(Object.keys(config.settings)).toHaveLength(22);
       expect(config.settings.windowBounds).toBeUndefined();
       expect(config.settings.launchOnBoot).toBeUndefined();
       const readme = zip.files.get('README.txt').toString('utf8');
       expect(readme).toContain('导出说明');
       expect(readme).toContain('建议进入时间段');
+      expect(readme).toContain('严格时间窗口');
       expect(readme).toContain('设备彩排');
       expect(readme).toContain('不计成绩');
       expect(readme).toContain('AGPL');
       const verified = examPackage.verifyPackageFiles(zip.files, {
         directories: zip.directories,
-        currentVersion: '2.4.0'
+        currentVersion: '2.5.0'
       });
       expect(verified.ok).toBe(true);
+      expect(exported.sessionCount).toBe(1);
+      expect(exported.strictWindowCount).toBe(1);
 
       // 临时目录无残留（只检查我们本次导出新产生的 cxd-exam-package-* 目录）
       const tmpBefore = new Set(
@@ -750,7 +806,7 @@ test.describe('考试包数据层与导出模块', () => {
       const mismatchPath = path.join(dir, 'mismatch.zip');
       await expect(
         examPackage.exportExamPackage({
-          appVersion: '2.4.0',
+          appVersion: '2.5.0',
           examId: 'e1',
           targetPath: mismatchPath,
           fetchImpl: global.fetch,
@@ -768,7 +824,7 @@ test.describe('考试包数据层与导出模块', () => {
       const failDownloadPath = path.join(dir, 'fail-download.zip');
       await expect(
         examPackage.exportExamPackage({
-          appVersion: '2.4.0',
+          appVersion: '2.5.0',
           examId: 'e1',
           targetPath: failDownloadPath,
           fetchImpl: global.fetch,
@@ -785,7 +841,7 @@ test.describe('考试包数据层与导出模块', () => {
       server = await startMockUpdateServer({ mode: 'config-error' });
       await expect(
         examPackage.exportExamPackage({
-          appVersion: '2.4.0',
+          appVersion: '2.5.0',
           examId: 'e1',
           targetPath: path.join(dir, 'config-error.zip'),
           fetchImpl: global.fetch,
@@ -800,7 +856,7 @@ test.describe('考试包数据层与导出模块', () => {
       server = await startMockUpdateServer({ mode: 'latest-missing' });
       await expect(
         examPackage.exportExamPackage({
-          appVersion: '2.4.0',
+          appVersion: '2.5.0',
           examId: 'e1',
           targetPath: path.join(dir, 'latest-missing.zip'),
           fetchImpl: global.fetch,
@@ -816,7 +872,7 @@ test.describe('考试包数据层与导出模块', () => {
       const badHashPath = path.join(dir, 'bad-hash.zip');
       await expect(
         examPackage.exportExamPackage({
-          appVersion: '2.4.0',
+          appVersion: '2.5.0',
           examId: 'e1',
           targetPath: badHashPath,
           fetchImpl: global.fetch,
@@ -833,7 +889,7 @@ test.describe('考试包数据层与导出模块', () => {
       const badMzPath = path.join(dir, 'bad-mz.zip');
       await expect(
         examPackage.exportExamPackage({
-          appVersion: '2.4.0',
+          appVersion: '2.5.0',
           examId: 'e1',
           targetPath: badMzPath,
           fetchImpl: global.fetch,
@@ -851,7 +907,7 @@ test.describe('考试包数据层与导出模块', () => {
       const controller = new AbortController();
       await expect(
         examPackage.exportExamPackage({
-          appVersion: '2.4.0',
+          appVersion: '2.5.0',
           examId: 'e1',
           targetPath: cancelPath,
           fetchImpl: global.fetch,
@@ -874,7 +930,7 @@ test.describe('考试包数据层与导出模块', () => {
       const corruptPath = path.join(dir, 'corrupt.zip');
       await expect(
         examPackage.exportExamPackage({
-          appVersion: '2.4.0',
+          appVersion: '2.5.0',
           examId: 'e1',
           targetPath: corruptPath,
           fetchImpl: global.fetch,
@@ -921,6 +977,12 @@ test.describe('考试包数据层与导出模块', () => {
       expect(examPackage.sanitizePackageExamName('长'.repeat(50))).toHaveLength(40);
       expect(examPackage.buildDefaultPackageFileName('选拔考试', '2.4.0', new Date('2026-12-19T00:30:00Z'))).toBe(
         '创新队考试包-选拔考试-v2.4.0-20261219-0830.zip'
+      );
+      expect(examPackage.buildPackageFileName(['考试一', '考试二', '考试三'], '2.5.0', new Date('2026-12-19T00:30:00Z'))).toBe(
+        '创新队考试包-多场次3场-v2.5.0-20261219-0830.zip'
+      );
+      expect(examPackage.buildPackageFileName(['唯一考试'], '2.5.0', new Date('2026-12-19T00:30:00Z'))).toBe(
+        '创新队考试包-唯一考试-v2.5.0-20261219-0830.zip'
       );
     } finally {
       if (server) await server.close();
@@ -982,23 +1044,29 @@ test('设置页导出考试包：表单校验、默认文件名、进度与成�
   await page.click('#btnExportExamPackage');
   await expect(page.locator('#packageExportModal')).toBeVisible();
 
-  // 仅列出自定义考试，不含内置考试
-  const options = await page.locator('#packageExamSelect option').allTextContents();
-  expect(options).toContain('2026 冬季选拔');
-  expect(options.join(',')).not.toContain('创新队测试网页');
+  // 仅列出自定义考试，不含内置考试；默认勾选第一场
+  const examListText = await page.locator('#packageExamList').textContent();
+  expect(examListText).toContain('2026 冬季选拔');
+  expect(examListText).not.toContain('创新队测试网页');
+  await expect(page.locator('#packageExamList input[data-package-exam="exam-1"]')).toBeChecked();
+
+  // 严格模式缺时间
+  await page.selectOption('select[data-window-mode="exam-1"]', 'strict');
+  await page.click('#btnPackageExportSubmit');
+  await expect(page.locator('#packageWindowError')).toHaveText('严格时间窗口必须填写开始时间和结束时间');
 
   // 只填开始时间
-  await page.fill('#packageWindowStart', '2026-12-20T09:00');
+  await page.fill('input[data-window-start="exam-1"]', '2026-12-20T09:00');
   await page.click('#btnPackageExportSubmit');
   await expect(page.locator('#packageWindowError')).toHaveText('请同时填写开始时间和结束时间');
 
   // 结束早于开始
-  await page.fill('#packageWindowEnd', '2026-12-20T08:00');
+  await page.fill('input[data-window-end="exam-1"]', '2026-12-20T08:00');
   await page.click('#btnPackageExportSubmit');
   await expect(page.locator('#packageWindowError')).toHaveText('结束时间必须晚于开始时间');
 
   // 正确填写并生成
-  await page.fill('#packageWindowEnd', '2026-12-20T11:00');
+  await page.fill('input[data-window-end="exam-1"]', '2026-12-20T11:00');
   await page.fill('#packageDescription', '冬季选拔说明');
   await expect(page.locator('#packageDescriptionCount')).toHaveText('6');
   const outputPath = path.join(dataDir, '导出 考试包');
@@ -1006,6 +1074,8 @@ test('设置页导出考试包：表单校验、默认文件名、进度与成�
   await page.click('#btnPackageExportSubmit');
   await expect(page.locator('#packageExportSuccessView')).toBeVisible({ timeout: 30 * 1000 });
   await expect(page.locator('#packageExportSuccessName')).toHaveText('导出 考试包.zip');
+  await expect(page.locator('#packageExportSuccessDetail')).toContainText('版本：v2.5.0');
+  await expect(page.locator('#packageExportSuccessDetail')).toContainText('场次：1 场');
   const finalPath = `${outputPath}.zip`;
   expect(fs.existsSync(finalPath)).toBe(true);
 
@@ -1013,7 +1083,7 @@ test('设置页导出考试包：表单校验、默认文件名、进度与成�
   const saveDialog = dialogs.find((item) => item.title === '导出考试包');
   expect(saveDialog).toBeTruthy();
   expect(path.basename(saveDialog.defaultPath)).toMatch(
-    /^创新队考试包-2026 冬季选拔-v2\.4\.0-\d{8}-\d{4}\.zip$/
+    /^创新队考试包-2026 冬季选拔-v2\.5\.0-\d{8}-\d{4}\.zip$/
   );
 
   const zip = examPackage.readZip(fs.readFileSync(finalPath));
@@ -1021,12 +1091,13 @@ test('设置页导出考试包：表单校验、默认文件名、进度与成�
   expect(zip.files.has('start-exam.ps1')).toBe(true);
   expect(zip.files.has('exam-package.json')).toBe(true);
   expect(zip.files.has('exam-package.cxdprofile')).toBe(true);
-  expect(zip.files.has('installer/ChuangxinExamSystem-Setup-2.4.0.exe')).toBe(true);
+  expect(zip.files.has('installer/ChuangxinExamSystem-Setup-2.5.0.exe')).toBe(true);
   expect(zip.files.has('README.txt')).toBe(true);
   expect(zip.files.has('SHA256SUMS.txt')).toBe(true);
   const config = JSON.parse(zip.files.get('exam-package.cxdprofile').toString('utf8'));
   expect(config.format).toBe('cxdexam-package');
-  expect(config.schemaVersion).toBe(2);
+  expect(config.version).toBe(3);
+  expect(config.schemaVersion).toBe(3);
   expect(config.exams).toHaveLength(1);
   expect(config.exams[0].name).toBe('2026 冬季选拔');
   expect(Object.keys(config.settings)).toHaveLength(22);
@@ -1034,17 +1105,27 @@ test('设置页导出考试包：表单校验、默认文件名、进度与成�
   expect(config.settings.launchOnBoot).toBeUndefined();
   expect(config.settings.lastView).toBeUndefined();
   expect(config.package.description).toBe('冬季选拔说明');
-  expect(config.package.timeWindow.start).toMatch(/^2026-12-20T09:00:00[+-]\d{2}:\d{2}$/);
-  expect(config.package.timeWindow.end).toMatch(/^2026-12-20T11:00:00[+-]\d{2}:\d{2}$/);
+  expect(config.package.sessions).toHaveLength(1);
+  expect(config.package.sessions[0].window.start).toMatch(/^2026-12-20T09:00:00[+-]\d{2}:\d{2}$/);
+  expect(config.package.sessions[0].window.end).toMatch(/^2026-12-20T11:00:00[+-]\d{2}:\d{2}$/);
+  expect(config.package.sessions[0].window.mode).toBe('strict');
   const readme = zip.files.get('README.txt').toString('utf8');
   expect(readme).toContain('冬季选拔说明');
   expect(examPackage.sha512Hex(zip.files.get(config.package.installer.file))).toBe(config.package.installer.sha512);
-  expect(examPackage.verifyPackageFiles(zip.files, { currentVersion: '2.4.0' }).ok).toBe(true);
+  expect(examPackage.verifyPackageFiles(zip.files, { currentVersion: '2.5.0' }).ok).toBe(true);
 
   // 审计日志
   const audit = readAuditLogs(dataDir).filter((entry) => entry.event === 'exam-package-export');
   expect(audit).toHaveLength(1);
-  expect(audit[0].detail).toMatchObject({ examId: 'exam-1', examName: '2026 冬季选拔', appVersion: '2.4.0' });
+  expect(audit[0].detail).toMatchObject({
+    examId: 'exam-1',
+    examName: '2026 冬季选拔',
+    appVersion: '2.5.0',
+    schemaVersion: 3,
+    sessionCount: 1,
+    strictWindowCount: 1,
+    examNames: ['2026 冬季选拔']
+  });
   // 没有 .part 残留
   const leftovers = fs.readdirSync(dataDir).filter((name) => name.includes('.part-'));
   expect(leftovers).toEqual([]);
@@ -1418,12 +1499,12 @@ test('考试包异常：损坏/路径穿越/版本过高/入口不一致/清单�
     examPackage.createZip(
       repackWithEdits(entries, {
         editConfig(payload) {
-          payload.schemaVersion = 3;
-          payload.version = 3;
+          payload.schemaVersion = 4;
+          payload.version = 4;
         },
         editManifest(manifest) {
-          manifest.schemaVersion = 3;
-          manifest.version = 3;
+          manifest.schemaVersion = 4;
+          manifest.version = 4;
         }
       })
     )

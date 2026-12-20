@@ -347,6 +347,61 @@ function parseLatestYml(text) {
   return result;
 }
 
+function parseManifestSessions(rawSessions) {
+  if (
+    !Array.isArray(rawSessions) ||
+    rawSessions.length < 1 ||
+    rawSessions.length > store.PACKAGE_MAX_SESSIONS
+  ) {
+    throw new PackageError(ERRORS.configInvalid, 'manifest-sessions');
+  }
+  const seenIds = new Set();
+  const seenIndexes = new Set();
+  const sessions = [];
+  for (const raw of rawSessions) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new PackageError(ERRORS.configInvalid, 'manifest-session-shape');
+    }
+    const sessionId = typeof raw.sessionId === 'string' ? raw.sessionId.trim() : '';
+    if (!sessionId || seenIds.has(sessionId)) {
+      throw new PackageError(ERRORS.configInvalid, 'manifest-session-id');
+    }
+    seenIds.add(sessionId);
+    if (
+      !Number.isInteger(raw.examIndex) ||
+      raw.examIndex < 0 ||
+      raw.examIndex >= store.PACKAGE_MAX_SESSIONS ||
+      seenIndexes.has(raw.examIndex)
+    ) {
+      throw new PackageError(ERRORS.configInvalid, 'manifest-session-index');
+    }
+    seenIndexes.add(raw.examIndex);
+    if (
+      typeof raw.examName !== 'string' ||
+      !raw.examName ||
+      typeof raw.examUrl !== 'string' ||
+      !raw.examUrl
+    ) {
+      throw new PackageError(ERRORS.entryMismatch, 'manifest-session-entry');
+    }
+    const windowResult = store.validatePackageTimeWindow(
+      raw.window === undefined ? null : raw.window,
+      { requireMode: true }
+    );
+    if (!windowResult.ok) {
+      throw new PackageError(ERRORS.timeWindowInvalid, 'manifest-session-window');
+    }
+    sessions.push({
+      sessionId,
+      examIndex: raw.examIndex,
+      examName: raw.examName,
+      examUrl: raw.examUrl,
+      window: windowResult.timeWindow
+    });
+  }
+  return sessions;
+}
+
 function parseManifest(text) {
   let manifest;
   try {
@@ -363,12 +418,18 @@ function parseManifest(text) {
   const schemaVersion = manifest.schemaVersion;
   const version = manifest.version;
   if (
-    (Number.isInteger(schemaVersion) && schemaVersion > 2) ||
-    (Number.isInteger(version) && version > 2)
+    (Number.isInteger(schemaVersion) && schemaVersion > store.PACKAGE_SCHEMA_VERSION) ||
+    (Number.isInteger(version) && version > store.PACKAGE_SCHEMA_VERSION)
   ) {
     throw new PackageError(ERRORS.schemaTooHigh, 'manifest-schema-high');
   }
-  if (schemaVersion !== 2 || version !== 2) {
+  if (
+    !Number.isInteger(schemaVersion) ||
+    !Number.isInteger(version) ||
+    schemaVersion !== version ||
+    schemaVersion < store.PACKAGE_MIN_SCHEMA_VERSION ||
+    schemaVersion > store.PACKAGE_SCHEMA_VERSION
+  ) {
     throw new PackageError(ERRORS.formatInvalid, 'manifest-version');
   }
   const packageId = typeof manifest.packageId === 'string' ? manifest.packageId.trim() : '';
@@ -389,24 +450,44 @@ function parseManifest(text) {
     }
     description = store.sanitizeDescription(manifest.description);
   }
-  const timeWindowResult = store.validatePackageTimeWindow(
-    manifest.timeWindow === undefined ? null : manifest.timeWindow
-  );
-  if (!timeWindowResult.ok) {
-    throw new PackageError(ERRORS.timeWindowInvalid, 'manifest-timewindow');
-  }
-  const entry = manifest.entry;
-  if (
-    !entry ||
-    typeof entry !== 'object' ||
-    Array.isArray(entry) ||
-    entry.examIndex !== 0 ||
-    typeof entry.examName !== 'string' ||
-    !entry.examName ||
-    typeof entry.examUrl !== 'string' ||
-    !entry.examUrl
-  ) {
-    throw new PackageError(ERRORS.entryMismatch, 'manifest-entry');
+
+  let timeWindow = null;
+  let entry = null;
+  let sessions = [];
+  if (schemaVersion === 2) {
+    const timeWindowResult = store.validatePackageTimeWindow(
+      manifest.timeWindow === undefined ? null : manifest.timeWindow,
+      { forceMode: 'advisory' }
+    );
+    if (!timeWindowResult.ok) {
+      throw new PackageError(ERRORS.timeWindowInvalid, 'manifest-timewindow');
+    }
+    timeWindow = timeWindowResult.timeWindow;
+    const rawEntry = manifest.entry;
+    if (
+      !rawEntry ||
+      typeof rawEntry !== 'object' ||
+      Array.isArray(rawEntry) ||
+      rawEntry.examIndex !== 0 ||
+      typeof rawEntry.examName !== 'string' ||
+      !rawEntry.examName ||
+      typeof rawEntry.examUrl !== 'string' ||
+      !rawEntry.examUrl
+    ) {
+      throw new PackageError(ERRORS.entryMismatch, 'manifest-entry');
+    }
+    entry = { examIndex: 0, examName: rawEntry.examName, examUrl: rawEntry.examUrl };
+    sessions = [{
+      sessionId: 'legacy-0',
+      examIndex: 0,
+      examName: rawEntry.examName,
+      examUrl: rawEntry.examUrl,
+      window: timeWindow
+    }];
+  } else {
+    sessions = parseManifestSessions(manifest.sessions);
+    const first = sessions[0];
+    entry = { examIndex: first.examIndex, examName: first.examName, examUrl: first.examUrl };
   }
 
   const installerRaw = manifest.installer;
@@ -479,15 +560,16 @@ function parseManifest(text) {
 
   return {
     format: MANIFEST_FORMAT,
-    version: 2,
-    schemaVersion: 2,
+    version: schemaVersion,
+    schemaVersion,
     packageId,
     createdAt: manifest.createdAt,
     appVersion,
     minClientVersion,
     description,
-    timeWindow: timeWindowResult.timeWindow,
-    entry: { examIndex: 0, examName: entry.examName, examUrl: entry.examUrl },
+    timeWindow,
+    entry,
+    sessions,
     installer,
     config,
     files
@@ -497,7 +579,25 @@ function parseManifest(text) {
 function sameTimeWindow(a, b) {
   if (!a && !b) return true;
   if (!a || !b) return false;
-  return a.start === b.start && a.end === b.end;
+  return a.start === b.start && a.end === b.end && (a.mode || 'advisory') === (b.mode || 'advisory');
+}
+
+function sameSessions(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i];
+    const right = b[i];
+    if (
+      left.sessionId !== right.sessionId ||
+      left.examIndex !== right.examIndex ||
+      left.examName !== right.examName ||
+      left.examUrl !== right.examUrl ||
+      !sameTimeWindow(left.window, right.window)
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function verifyPackageFiles(files, options) {
@@ -603,14 +703,11 @@ function verifyPackageFiles(files, options) {
 
   const config = parsed.package;
   if (
+    parsed.schemaVersion !== manifest.schemaVersion ||
     config.packageId !== manifest.packageId ||
     config.appVersion !== manifest.appVersion ||
     config.minClientVersion !== manifest.minClientVersion ||
     config.description !== manifest.description ||
-    !sameTimeWindow(config.timeWindow, manifest.timeWindow) ||
-    config.entry.examIndex !== manifest.entry.examIndex ||
-    config.entry.examName !== manifest.entry.examName ||
-    config.entry.examUrl !== manifest.entry.examUrl ||
     config.installer.file !== manifest.installer.file ||
     config.installer.originalName !== manifest.installer.originalName ||
     config.installer.version !== manifest.installer.version ||
@@ -620,8 +717,30 @@ function verifyPackageFiles(files, options) {
   ) {
     throw new PackageError(ERRORS.mismatch, 'manifest-config-mismatch');
   }
-  if (parsed.exam.name !== manifest.entry.examName || parsed.exam.url !== manifest.entry.examUrl) {
-    throw new PackageError(ERRORS.entryMismatch, 'entry-exam-mismatch');
+  if (manifest.schemaVersion === 2) {
+    if (
+      !sameTimeWindow(config.timeWindow, manifest.timeWindow) ||
+      !config.entry ||
+      !manifest.entry ||
+      config.entry.examIndex !== manifest.entry.examIndex ||
+      config.entry.examName !== manifest.entry.examName ||
+      config.entry.examUrl !== manifest.entry.examUrl
+    ) {
+      throw new PackageError(ERRORS.mismatch, 'manifest-config-mismatch');
+    }
+    if (parsed.exam.name !== manifest.entry.examName || parsed.exam.url !== manifest.entry.examUrl) {
+      throw new PackageError(ERRORS.entryMismatch, 'entry-exam-mismatch');
+    }
+  } else {
+    if (!sameSessions(config.sessions, manifest.sessions)) {
+      throw new PackageError(ERRORS.mismatch, 'manifest-sessions-mismatch');
+    }
+    for (const session of manifest.sessions) {
+      const exam = parsed.exams[session.examIndex];
+      if (!exam || exam.name !== session.examName || exam.url !== session.examUrl) {
+        throw new PackageError(ERRORS.entryMismatch, 'session-exam-mismatch');
+      }
+    }
   }
 
   return { ok: true, manifest, config: parsed };
@@ -772,6 +891,7 @@ $script:ErrSchemaHigh = '考试包版本过高，请升级创新队考试系统�
 $script:ErrExamInvalid = '考试包必须且只能包含一场有效考试。'
 $script:ErrEntryMismatch = '考试包入口与考试信息不一致，请联系组织者重新获取考试包。'
 $script:ErrTimeWindow = '考试包时间窗口格式无效，请联系组织者重新获取考试包。'
+$script:ErrSessionInvalid = '考试包场次信息无效，请联系组织者重新获取考试包。'
 $script:ErrFormat = '考试包格式或版本无效，请联系组织者重新获取考试包。'
 $script:Validation = $null
 
@@ -873,6 +993,58 @@ function Get-RawTimeWindowInfo([string]$RawJson) {
   return @{ Start = $start; End = $end }
 }
 
+function Get-SessionWindowKey($Session) {
+  if ($null -eq $Session) { throw $script:ErrSessionInvalid }
+  $windowProp = $Session.PSObject.Properties['window']
+  if ($null -eq $windowProp) { throw $script:ErrSessionInvalid }
+  $w = $windowProp.Value
+  if ($null -eq $w) { return '' }
+  $start = [string]$w.start
+  $end = [string]$w.end
+  $mode = [string]$w.mode
+  if ($mode -ne 'advisory' -and $mode -ne 'strict') { throw $script:ErrTimeWindow }
+  $pattern = '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,7})?(?:Z|[+-]\\d{2}:\\d{2})$'
+  if ($start -notmatch $pattern -or $end -notmatch $pattern) { throw $script:ErrTimeWindow }
+  $startValue = [DateTimeOffset]::MinValue
+  $endValue = [DateTimeOffset]::MinValue
+  $parseOk = $true
+  try {
+    $startValue = [DateTimeOffset]::Parse($start, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None)
+    $endValue = [DateTimeOffset]::Parse($end, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None)
+  } catch {
+    $parseOk = $false
+  }
+  if (-not $parseOk -or $endValue -le $startValue) { throw $script:ErrTimeWindow }
+  return ($start + '|' + $end + '|' + $mode)
+}
+
+function Get-SessionSignatures($SessionsRaw, [int]$ExamCount) {
+  $sessions = @($SessionsRaw)
+  if ($sessions.Count -lt 1 -or $sessions.Count -gt 8) { throw $script:ErrSessionInvalid }
+  $seenIds = @{}
+  $seenIndexes = @{}
+  $list = New-Object System.Collections.ArrayList
+  foreach ($s in $sessions) {
+    if ($null -eq $s) { throw $script:ErrSessionInvalid }
+    $sid = [string]$s.sessionId
+    if ([string]::IsNullOrWhiteSpace($sid)) { throw $script:ErrSessionInvalid }
+    if ($seenIds.ContainsKey($sid)) { throw $script:ErrSessionInvalid }
+    $seenIds[$sid] = $true
+    $idxText = [string]$s.examIndex
+    if ($idxText -notmatch '^\\d+$') { throw $script:ErrSessionInvalid }
+    $idx = [int]$idxText
+    if ($idx -lt 0 -or $idx -ge $ExamCount) { throw $script:ErrSessionInvalid }
+    if ($seenIndexes.ContainsKey($idx)) { throw $script:ErrSessionInvalid }
+    $seenIndexes[$idx] = $true
+    $name = [string]$s.examName
+    $url = [string]$s.examUrl
+    if ([string]::IsNullOrWhiteSpace($name) -or [string]::IsNullOrWhiteSpace($url)) { throw $script:ErrSessionInvalid }
+    $winKey = Get-SessionWindowKey $s
+    [void]$list.Add(($sid + '|' + $idx + '|' + $name + '|' + $url + '|' + $winKey))
+  }
+  return ,$list
+}
+
 function Get-FileHashHex([string]$FilePath, [string]$Algorithm) {
   $stream = $null
   $hasher = $null
@@ -906,10 +1078,13 @@ function Test-PackageIntact {
   Assert-True ([string]$manifest.format -eq $script:ManifestFormat) $script:ErrFormat
   $mSchema = $manifest.schemaVersion
   $mVersion = $manifest.version
-  if (($mSchema -is [int] -or $mSchema -is [long]) -and [long]$mSchema -gt 2) { throw $script:ErrSchemaHigh }
-  if (($mVersion -is [int] -or $mVersion -is [long]) -and [long]$mVersion -gt 2) { throw $script:ErrSchemaHigh }
+  if (($mSchema -is [int] -or $mSchema -is [long]) -and [long]$mSchema -gt 3) { throw $script:ErrSchemaHigh }
+  if (($mVersion -is [int] -or $mVersion -is [long]) -and [long]$mVersion -gt 3) { throw $script:ErrSchemaHigh }
   Assert-True (($mSchema -is [int] -or $mSchema -is [long]) -and ($mVersion -is [int] -or $mVersion -is [long])) $script:ErrFormat
-  Assert-True ([long]$mSchema -eq 2 -and [long]$mVersion -eq 2) $script:ErrFormat
+  $mSchemaInt = [long]$mSchema
+  $mVersionInt = [long]$mVersion
+  Assert-True (($mSchemaInt -eq 2 -or $mSchemaInt -eq 3) -and $mSchemaInt -eq $mVersionInt) $script:ErrFormat
+  $isSchema3 = ($mSchemaInt -eq 3)
 
   $packageId = [string]$manifest.packageId
   $appVersion = [string]$manifest.appVersion
@@ -918,13 +1093,20 @@ function Test-PackageIntact {
   Assert-True (-not [string]::IsNullOrWhiteSpace($packageId)) $script:ErrFormat
   Assert-True ($appVersion -match $verPattern -and $minClientVersion -match $verPattern) $script:ErrFormat
   $desc = [string]$manifest.description
-  $twManifest = Get-RawTimeWindowInfo $manifestRaw
-
-  $entry = $manifest.entry
-  Assert-True ($null -ne $entry) $script:ErrEntryMismatch
-  Assert-True ([string]$entry.examIndex -eq '0') $script:ErrEntryMismatch
-  Assert-True (-not [string]::IsNullOrWhiteSpace([string]$entry.examName)) $script:ErrEntryMismatch
-  Assert-True (-not [string]::IsNullOrWhiteSpace([string]$entry.examUrl)) $script:ErrEntryMismatch
+  $twManifest = $null
+  $entry = $null
+  if ($isSchema3) {
+    $manifestSessionsRaw = @($manifest.sessions)
+    Assert-True ($manifestSessionsRaw.Count -ge 1 -and $manifestSessionsRaw.Count -le 8) $script:ErrSessionInvalid
+    $entry = $manifestSessionsRaw[0]
+  } else {
+    $twManifest = Get-RawTimeWindowInfo $manifestRaw
+    $entry = $manifest.entry
+    Assert-True ($null -ne $entry) $script:ErrEntryMismatch
+    Assert-True ([string]$entry.examIndex -eq '0') $script:ErrEntryMismatch
+    Assert-True (-not [string]::IsNullOrWhiteSpace([string]$entry.examName)) $script:ErrEntryMismatch
+    Assert-True (-not [string]::IsNullOrWhiteSpace([string]$entry.examUrl)) $script:ErrEntryMismatch
+  }
 
   $installer = $manifest.installer
   Assert-True ($null -ne $installer) $script:ErrFormat
@@ -1014,27 +1196,33 @@ function Test-PackageIntact {
   Assert-True ([string]$config.format -eq $script:PackageFormat) $script:ErrFormat
   $cSchema = $config.schemaVersion
   $cVersion = $config.version
-  if (($cSchema -is [int] -or $cSchema -is [long]) -and [long]$cSchema -gt 2) { throw $script:ErrSchemaHigh }
-  if (($cVersion -is [int] -or $cVersion -is [long]) -and [long]$cVersion -gt 2) { throw $script:ErrSchemaHigh }
+  if (($cSchema -is [int] -or $cSchema -is [long]) -and [long]$cSchema -gt 3) { throw $script:ErrSchemaHigh }
+  if (($cVersion -is [int] -or $cVersion -is [long]) -and [long]$cVersion -gt 3) { throw $script:ErrSchemaHigh }
   Assert-True (($cSchema -is [int] -or $cSchema -is [long]) -and ($cVersion -is [int] -or $cVersion -is [long])) $script:ErrFormat
-  Assert-True ([long]$cSchema -eq 2 -and [long]$cVersion -eq 2) $script:ErrFormat
+  $cSchemaInt = [long]$cSchema
+  $cVersionInt = [long]$cVersion
+  Assert-True (($cSchemaInt -eq 2 -or $cSchemaInt -eq 3) -and $cSchemaInt -eq $cVersionInt) $script:ErrFormat
+  Assert-True ($cSchemaInt -eq $mSchemaInt -and $cVersionInt -eq $mVersionInt) $script:ErrMismatch
   $cp = $config.package
   Assert-True ($null -ne $cp) $script:ErrMismatch
-  $twConfig = Get-RawTimeWindowInfo $configRaw
+  $twConfig = $null
+  if (-not $isSchema3) { $twConfig = Get-RawTimeWindowInfo $configRaw }
 
   Assert-True ([string]$cp.packageId -eq $packageId) $script:ErrMismatch
   Assert-True ([string]$cp.appVersion -eq $appVersion) $script:ErrMismatch
   Assert-True ([string]$cp.minClientVersion -eq $minClientVersion) $script:ErrMismatch
   Assert-True ([string]$cp.description -eq $desc) $script:ErrMismatch
-  Assert-True (($null -eq $twManifest) -eq ($null -eq $twConfig)) $script:ErrMismatch
-  if ($null -ne $twManifest) {
-    Assert-True ($twManifest.Start -eq $twConfig.Start -and $twManifest.End -eq $twConfig.End) $script:ErrMismatch
+  if (-not $isSchema3) {
+    Assert-True (($null -eq $twManifest) -eq ($null -eq $twConfig)) $script:ErrMismatch
+    if ($null -ne $twManifest) {
+      Assert-True ($twManifest.Start -eq $twConfig.Start -and $twManifest.End -eq $twConfig.End) $script:ErrMismatch
+    }
+    $cEntry = $cp.entry
+    Assert-True ($null -ne $cEntry) $script:ErrMismatch
+    Assert-True ([string]$cEntry.examIndex -eq [string]$entry.examIndex) $script:ErrMismatch
+    Assert-True ([string]$cEntry.examName -eq [string]$entry.examName) $script:ErrMismatch
+    Assert-True ([string]$cEntry.examUrl -eq [string]$entry.examUrl) $script:ErrMismatch
   }
-  $cEntry = $cp.entry
-  Assert-True ($null -ne $cEntry) $script:ErrMismatch
-  Assert-True ([string]$cEntry.examIndex -eq [string]$entry.examIndex) $script:ErrMismatch
-  Assert-True ([string]$cEntry.examName -eq [string]$entry.examName) $script:ErrMismatch
-  Assert-True ([string]$cEntry.examUrl -eq [string]$entry.examUrl) $script:ErrMismatch
   $cInstaller = $cp.installer
   Assert-True ($null -ne $cInstaller) $script:ErrMismatch
   Assert-True ([string]$cInstaller.file -eq [string]$installer.file) $script:ErrMismatch
@@ -1045,12 +1233,47 @@ function Test-PackageIntact {
   Assert-True (([string]$cInstaller.sha512).ToLowerInvariant() -eq $installerSha512) $script:ErrMismatch
 
   $exams = @($config.exams)
-  Assert-True ($exams.Count -eq 1) $script:ErrExamInvalid
-  $exam0 = $exams[0]
-  Assert-True ($null -ne $exam0) $script:ErrExamInvalid
-  Assert-True (-not [string]::IsNullOrWhiteSpace([string]$exam0.name)) $script:ErrExamInvalid
-  Assert-True (-not [string]::IsNullOrWhiteSpace([string]$exam0.url)) $script:ErrExamInvalid
-  Assert-True ([string]$exam0.name -eq [string]$entry.examName -and [string]$exam0.url -eq [string]$entry.examUrl) $script:ErrEntryMismatch
+  if ($isSchema3) {
+    Assert-True ($exams.Count -ge 1 -and $exams.Count -le 8) $script:ErrSessionInvalid
+    $cSessionsRaw = @($cp.sessions)
+    Assert-True ($cSessionsRaw.Count -eq $exams.Count) $script:ErrSessionInvalid
+    $mSessionsRaw = @($manifest.sessions)
+    Assert-True ($mSessionsRaw.Count -eq $cSessionsRaw.Count) $script:ErrMismatch
+    $seenUrls = @{}
+    for ($i = 0; $i -lt $exams.Count; $i += 1) {
+      $ex = $exams[$i]
+      Assert-True ($null -ne $ex) $script:ErrSessionInvalid
+      Assert-True (-not [string]::IsNullOrWhiteSpace([string]$ex.name)) $script:ErrSessionInvalid
+      Assert-True (-not [string]::IsNullOrWhiteSpace([string]$ex.url)) $script:ErrSessionInvalid
+      $urlKey = ([string]$ex.url).Trim().ToLowerInvariant()
+      if ($seenUrls.ContainsKey($urlKey)) { throw $script:ErrSessionInvalid }
+      $seenUrls[$urlKey] = $true
+    }
+    $mSessions = Get-SessionSignatures $manifest.sessions $exams.Count
+    $cSessions = Get-SessionSignatures $cp.sessions $exams.Count
+    Assert-True ($mSessions.Count -eq $cSessions.Count) $script:ErrMismatch
+    for ($i = 0; $i -lt $cSessions.Count; $i += 1) {
+      Assert-True ($mSessions[$i] -eq $cSessions[$i]) $script:ErrMismatch
+    }
+    foreach ($s in $cSessionsRaw) {
+      $idx = [int]$s.examIndex
+      $ex = $exams[$idx]
+      Assert-True ([string]$s.examName -eq [string]$ex.name -and [string]$s.examUrl -eq [string]$ex.url) $script:ErrEntryMismatch
+    }
+    $firstSession = $cSessionsRaw[0]
+    $entry = [pscustomobject]@{
+      examIndex = [int]$firstSession.examIndex
+      examName = [string]$firstSession.examName
+      examUrl = [string]$firstSession.examUrl
+    }
+  } else {
+    Assert-True ($exams.Count -eq 1) $script:ErrExamInvalid
+    $exam0 = $exams[0]
+    Assert-True ($null -ne $exam0) $script:ErrExamInvalid
+    Assert-True (-not [string]::IsNullOrWhiteSpace([string]$exam0.name)) $script:ErrExamInvalid
+    Assert-True (-not [string]::IsNullOrWhiteSpace([string]$exam0.url)) $script:ErrExamInvalid
+    Assert-True ([string]$exam0.name -eq [string]$entry.examName -and [string]$exam0.url -eq [string]$entry.examUrl) $script:ErrEntryMismatch
+  }
 
   $script:Validation = [pscustomobject]@{
     Manifest = $manifest
@@ -1060,6 +1283,7 @@ function Test-PackageIntact {
     Entry = $entry
     InstallerPath = $installerPath
     InstallerFile = $installerFile
+    SchemaVersion = $mSchemaInt
   }
 }
 
@@ -1435,24 +1659,45 @@ function formatWindowTime(iso) {
 }
 
 function buildReadme(info) {
+  const sessions = Array.isArray(info.sessions)
+    ? info.sessions
+    : [{
+      examName: info.examName,
+      examUrl: info.examUrl,
+      window: info.timeWindow || null,
+      notes: info.notes || ''
+    }];
+  const sessionCount = sessions.length;
   const lines = [
     `创新队考试系统 v${info.appVersion}`,
     '',
     '一、考试信息',
-    `考试名称：${info.examName}`,
-    `考试网址：${info.examUrl}`,
-    '说明：考试时需联网加载该考试页面，考试包内不包含考试网页内容。'
+    `场次数量：${sessionCount} 场`
   ];
+  sessions.forEach((session, index) => {
+    const window = session.window || null;
+    let windowText = '未设置';
+    if (window) {
+      const modeLabel = window.mode === 'strict' ? '严格' : '建议';
+      windowText = `${modeLabel}（${formatWindowTime(window.start)} 至 ${formatWindowTime(window.end)}）`;
+    }
+    lines.push(`场次 ${index + 1}：${session.examName}`);
+    lines.push(`考试网址：${session.examUrl}`);
+    lines.push(`时间窗口：${windowText}`);
+    if (session.notes) {
+      lines.push(`考前须知：${session.notes}`);
+    }
+  });
+  lines.push('说明：考试时需联网加载该考试页面，考试包内不包含考试网页内容。');
   if (info.description) {
     lines.push('', '组织者说明：', info.description);
   }
   lines.push(
     '',
-    '二、建议进入时间段',
-    info.timeWindow
-      ? `建议进入时间段：${formatWindowTime(info.timeWindow.start)} 至 ${formatWindowTime(info.timeWindow.end)}`
-      : '建议进入时间段：未设置',
-    '该时间段仅作为建议进入时间提示，不会阻止进入，不是考试倒计时，不会自动交卷。',
+    '二、时间窗口说明',
+    '建议进入时间段（仅提示模式）：该时间段仅作为建议进入时间提示，不会阻止进入，不是考试倒计时，不会自动交卷。',
+    '严格模式：严格时间窗口：仅在上述时间段内允许进入考试；客户端以考试站点网络时间为准，时间窗外或无法获取可信时间时将阻止进入；进入后不会自动交卷或关闭考试。',
+    '未设置时间窗口的场次不受时间限制。',
     '',
     '三、操作步骤',
     '1. 请先将压缩包内的全部文件解压到本地文件夹（不要在压缩软件预览窗口中直接运行）。',
@@ -1460,7 +1705,9 @@ function buildReadme(info) {
     '3. 在用户账户控制（UAC）提示中选择「是」，允许管理员权限。',
     '4. 等待脚本自动完成校验、安装或升级、导入考试包配置。',
     '5. 如提示本机已有自定义考试，请选择「覆盖」或「追加」；不确定时建议选择「追加」。',
-    '6. 导入完成后将直接进入指定考试；如弹出建议进入时间段提示，确认后仍可继续开考。',
+    sessionCount > 1
+      ? '6. 导入完成后将回到主界面，请选择本场考试进入；严格时间窗口场次仅在规定时间内可进入。'
+      : '6. 导入完成后将直接进入指定考试；如弹出建议进入时间段提示，确认后仍可继续开考；严格时间窗口场次在时间窗外会提示并停留主界面。',
     '7. 建议在正式开考前先打开客户端，在主界面「设备彩排」中选择本场考试完成设备与网络彩排（不计成绩、不影响正式考试）。',
     '',
     '四、版本与安装规则',
@@ -1477,6 +1724,9 @@ function buildReadme(info) {
     '• 安装失败/超时：请检查安全软件拦截、磁盘空间或联系管理员。',
     '• 考试进行中或更新进行中：请先完成当前考试/更新后再双击「一键开考.cmd」。',
     '• 选择取消导入：不会修改本机任何设置与考试。',
+    '• 不在考试时间窗口内：请在组织者规定的时间段内进入；如时间有误请联系组织者。',
+    '• 无法校准考试时间：请检查网络或代理后重试；严格时间窗口需要访问考试站点获取时间。',
+    '• 多场次考试包：导入后请在主界面选择本场考试；选错场次可退出后重新选择。',
     '• 当前安装包未做代码签名，Windows SmartScreen 可能提示未知发布者；请仅从组织者指定渠道获取考试包，并核对文件哈希。',
     '',
     '六、许可与源码',
@@ -1492,6 +1742,7 @@ function buildPackageFiles(input) {
   const installerBuffer = input.installerBuffer;
   const appVersion = payload.package.appVersion;
   const installerFile = payload.package.installer.file;
+  const schemaVersion = payload.schemaVersion === 2 ? 2 : 3;
   const cmdBuffer = Buffer.from(buildCmdScript(), 'ascii');
   const ps1Buffer = Buffer.concat([
     Buffer.from([0xef, 0xbb, 0xbf]),
@@ -1499,13 +1750,32 @@ function buildPackageFiles(input) {
   ]);
   const configText = JSON.stringify(payload, null, 2);
   const configBuffer = Buffer.from(configText, 'utf8');
-  const readmeText = buildReadme({
-    appVersion,
-    examName: payload.exams[0].name,
-    examUrl: payload.exams[0].url,
-    description: payload.package.description,
-    timeWindow: payload.package.timeWindow
-  });
+  let readmeText;
+  if (schemaVersion === 2) {
+    readmeText = buildReadme({
+      appVersion,
+      examName: payload.exams[0].name,
+      examUrl: payload.exams[0].url,
+      notes: payload.exams[0].notes || '',
+      description: payload.package.description,
+      timeWindow: payload.package.timeWindow
+    });
+  } else {
+    const sessions = Array.isArray(payload.package.sessions) ? payload.package.sessions : [];
+    readmeText = buildReadme({
+      appVersion,
+      description: payload.package.description,
+      sessions: sessions.map((session) => {
+        const exam = payload.exams[session.examIndex] || {};
+        return {
+          examName: session.examName,
+          examUrl: session.examUrl,
+          window: session.window || null,
+          notes: exam.notes || ''
+        };
+      })
+    });
+  }
   const readmeBuffer = Buffer.concat([
     Buffer.from([0xef, 0xbb, 0xbf]),
     Buffer.from(readmeText, 'utf8')
@@ -1523,24 +1793,42 @@ function buildPackageFiles(input) {
     size: item.data.length,
     sha256: sha256Hex(item.data)
   }));
-  const manifest = {
-    format: MANIFEST_FORMAT,
-    version: 2,
-    schemaVersion: 2,
-    packageId: payload.package.packageId,
-    createdAt: payload.exportedAt,
-    appVersion,
-    minClientVersion: payload.package.minClientVersion,
-    description: payload.package.description,
-    timeWindow: payload.package.timeWindow,
-    entry: payload.package.entry,
-    installer: payload.package.installer,
-    config: {
-      file: CONFIG_FILE,
-      sha256: sha256Hex(configBuffer)
-    },
-    files: fileInfo
-  };
+  const manifest = schemaVersion === 2
+    ? {
+      format: MANIFEST_FORMAT,
+      version: 2,
+      schemaVersion: 2,
+      packageId: payload.package.packageId,
+      createdAt: payload.exportedAt,
+      appVersion,
+      minClientVersion: payload.package.minClientVersion,
+      description: payload.package.description,
+      timeWindow: payload.package.timeWindow,
+      entry: payload.package.entry,
+      installer: payload.package.installer,
+      config: {
+        file: CONFIG_FILE,
+        sha256: sha256Hex(configBuffer)
+      },
+      files: fileInfo
+    }
+    : {
+      format: MANIFEST_FORMAT,
+      version: 3,
+      schemaVersion: 3,
+      packageId: payload.package.packageId,
+      createdAt: payload.exportedAt,
+      appVersion,
+      minClientVersion: payload.package.minClientVersion,
+      description: payload.package.description,
+      sessions: payload.package.sessions,
+      installer: payload.package.installer,
+      config: {
+        file: CONFIG_FILE,
+        sha256: sha256Hex(configBuffer)
+      },
+      files: fileInfo
+    };
   const manifestBuffer = Buffer.from(JSON.stringify(manifest, null, 2), 'utf8');
 
   const sumsOrder = [ENTRY_CMD, ENTRY_PS1, MANIFEST_FILE, CONFIG_FILE, README_FILE, installerFile];
@@ -1661,9 +1949,19 @@ async function exportExamPackage(options) {
     if (!targetPath) {
       throw new ExportError('save', EXPORT_ERRORS.save);
     }
-    const windowResult = store.normalizeExportTimeWindow(opts.start, opts.end);
-    if (!windowResult.ok) {
-      throw new ExportError('window', windowResult.error);
+    const sessionInput = Array.isArray(opts.sessions)
+      ? { sessions: opts.sessions, description: opts.description }
+      : {
+        examId: opts.examId,
+        start: opts.start,
+        end: opts.end,
+        mode: opts.mode,
+        timeWindow: opts.timeWindow,
+        description: opts.description
+      };
+    const precheck = store.resolveExportSessions(sessionInput);
+    if (!precheck.ok) {
+      throw new ExportError('window', precheck.error);
     }
 
     reportProgress(onProgress, { stage: 'preparing', percent: 0, message: '正在准备…' });
@@ -1951,9 +2249,7 @@ async function exportExamPackage(options) {
 
       reportProgress(onProgress, { stage: 'generating', percent: 85, message: '正在生成配置…' });
       const payloadResult = store.buildExamPackagePayload({
-        examId: opts.examId,
-        description: opts.description,
-        timeWindow: windowResult.timeWindow,
+        ...sessionInput,
         appVersion,
         minClientVersion: opts.minClientVersion || appVersion,
         packageId: crypto.randomUUID(),
@@ -2028,15 +2324,21 @@ async function exportExamPackage(options) {
       }
 
       reportProgress(onProgress, { stage: 'done', percent: 100, message: '考试包已生成' });
+      const builtSessions = payloadResult.payload.package.sessions;
+      const builtExams = payloadResult.payload.exams;
       return {
         ok: true,
         path: targetPath,
         bytes: zipBuffer.length,
         packageId: payloadResult.payload.package.packageId,
         appVersion,
-        examId: opts.examId,
-        examName: payloadResult.payload.exams[0].name,
-        hasTimeWindow: Boolean(payloadResult.payload.package.timeWindow),
+        examId: Array.isArray(opts.sessions) ? '' : opts.examId,
+        examName: builtExams[0].name,
+        examNames: builtExams.map((exam) => exam.name),
+        sessionCount: builtSessions.length,
+        strictWindowCount: builtSessions.filter((session) => session.window && session.window.mode === 'strict').length,
+        sessionIds: builtSessions.map((session) => session.sessionId),
+        hasTimeWindow: builtSessions.some((session) => Boolean(session.window)),
         originalName
       };
     } catch (err) {
@@ -2107,6 +2409,15 @@ function buildDefaultPackageFileName(examName, appVersion, date) {
   return `创新队考试包-${sanitizePackageExamName(examName)}-v${appVersion}-${formatShanghaiStamp(date)}.zip`;
 }
 
+// 多场次包文件名：单场沿用考试名，多场为「多场次N场」
+function buildPackageFileName(examNames, appVersion, date) {
+  const list = Array.isArray(examNames) ? examNames : [examNames];
+  if (list.length <= 1) {
+    return buildDefaultPackageFileName(list[0] || '考试', appVersion, date);
+  }
+  return `创新队考试包-多场次${list.length}场-v${appVersion}-${formatShanghaiStamp(date)}.zip`;
+}
+
 function cleanupStaleTempDirs(options) {
   const opts = options && typeof options === 'object' ? options : {};
   const root = opts.tmpRoot || os.tmpdir();
@@ -2173,5 +2484,6 @@ module.exports = {
   sanitizePackageExamName,
   formatShanghaiStamp,
   buildDefaultPackageFileName,
+  buildPackageFileName,
   cleanupStaleTempDirs
 };

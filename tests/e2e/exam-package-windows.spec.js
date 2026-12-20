@@ -10,7 +10,10 @@ const {
   removeDir
 } = require('./helpers/app');
 const {
-  writePackageDir
+  writePackageDir,
+  buildPackageParts,
+  repackWithEdits,
+  writeEntriesDir
 } = require('./helpers/package');
 const examPackage = require('../../exam-package');
 
@@ -139,6 +142,8 @@ test('start-exam.ps1 测试桩：版本矩阵、静默安装参数、错误分�
   try {
     const packageDir = path.join(root, "考场 包 & ' # ! %");
     writePackageDir(packageDir, {
+      schemaVersion: 3,
+      appVersion: '2.5.0',
       examName: 'Windows 一键开考考试',
       examUrl: 'https://windows.example.com/',
       notes: '',
@@ -150,7 +155,7 @@ test('start-exam.ps1 测试桩：版本矩阵、静默安装参数、错误分�
     // 已安装同版本：跳过安装，直接启动
     let result = runBootstrap(packageDir, [
       '-TestInstalledVersion',
-      '2.4.0',
+      '2.5.0',
       '-TestInstalledExe',
       fakeInstalledExe
     ]);
@@ -169,7 +174,7 @@ test('start-exam.ps1 测试桩：版本矩阵、静默安装参数、错误分�
     // 已安装 2.3.0：沿用安装范围与目录，/D= 位于末尾
     result = runBootstrap(packageDir, [
       '-TestInstalledVersion',
-      '2.3.0',
+      '2.4.0',
       '-TestInstalledExe',
       fakeInstalledExe
     ]);
@@ -179,10 +184,10 @@ test('start-exam.ps1 测试桩：版本矩阵、静默安装参数、错误分�
     );
     expect(result.log).toContain('ACTION: LAUNCH');
 
-    // 已安装预发布版 2.4.0-dev.1：视为低于正式版，触发升级
+    // 已安装预发布版 2.5.0-dev.1：视为低于正式版，触发升级
     result = runBootstrap(packageDir, [
       '-TestInstalledVersion',
-      '2.4.0-dev.1',
+      '2.5.0-dev.1',
       '-TestInstalledExe',
       fakeInstalledExe
     ]);
@@ -190,10 +195,10 @@ test('start-exam.ps1 测试桩：版本矩阵、静默安装参数、错误分�
     expect(result.log).toContain('ACTION: INSTALL');
     expect(result.log).toContain('/D=C:\\Program Files\\创新队考试系统');
 
-    // 已安装更高版本 2.5.0：跳过安装、不降级
+    // 已安装更高版本 2.6.0：跳过安装、不降级
     result = runBootstrap(packageDir, [
       '-TestInstalledVersion',
-      '2.5.0',
+      '2.6.0',
       '-TestInstalledExe',
       fakeInstalledExe
     ]);
@@ -210,7 +215,7 @@ test('start-exam.ps1 测试桩：版本矩阵、静默安装参数、错误分�
     // 旧版本客户端正在运行：不强制结束、不安装
     result = runBootstrap(packageDir, [
       '-TestInstalledVersion',
-      '2.3.0',
+      '2.4.0',
       '-TestInstalledExe',
       fakeInstalledExe,
       '-TestRunning'
@@ -222,7 +227,7 @@ test('start-exam.ps1 测试桩：版本矩阵、静默安装参数、错误分�
     // 旧版本安装失败
     result = runBootstrap(packageDir, [
       '-TestInstalledVersion',
-      '2.3.0',
+      '2.4.0',
       '-TestInstalledExe',
       fakeInstalledExe,
       '-TestInstallResult',
@@ -241,7 +246,7 @@ test('start-exam.ps1 测试桩：版本矩阵、静默安装参数、错误分�
     // 启动客户端失败
     result = runBootstrap(packageDir, [
       '-TestInstalledVersion',
-      '2.4.0',
+      '2.5.0',
       '-TestInstalledExe',
       fakeInstalledExe,
       '-TestLaunchFail'
@@ -252,7 +257,7 @@ test('start-exam.ps1 测试桩：版本矩阵、静默安装参数、错误分�
     // UAC 被拒绝/取消
     result = runBootstrap(packageDir, [
       '-TestInstalledVersion',
-      '2.4.0',
+      '2.5.0',
       '-TestInstalledExe',
       fakeInstalledExe,
       '-TestElevationDenied'
@@ -270,7 +275,7 @@ test('start-exam.ps1 测试桩：版本矩阵、静默安装参数、错误分�
     fs.appendFileSync(readmePath, 'tampered', 'utf8');
     result = runBootstrap(damagedDir, [
       '-TestInstalledVersion',
-      '2.4.0',
+      '2.5.0',
       '-TestInstalledExe',
       fakeInstalledExe
     ]);
@@ -288,7 +293,7 @@ test('start-exam.ps1 测试桩：版本矩阵、静默安装参数、错误分�
       {
         name: '篡改安装包',
         mutate: (dir) => {
-          const file = path.join(dir, 'installer', 'ChuangxinExamSystem-Setup-2.4.0.exe');
+          const file = path.join(dir, 'installer', 'ChuangxinExamSystem-Setup-2.5.0.exe');
           const buffer = fs.readFileSync(file);
           buffer[buffer.length - 1] = buffer[buffer.length - 1] ^ 0xff;
           fs.writeFileSync(file, buffer);
@@ -304,7 +309,7 @@ test('start-exam.ps1 测试桩：版本矩阵、静默安装参数、错误分�
       item.mutate(tamperedDir);
       result = runBootstrap(tamperedDir, [
         '-TestInstalledVersion',
-        '2.4.0',
+        '2.5.0',
         '-TestInstalledExe',
         fakeInstalledExe
       ]);
@@ -313,6 +318,141 @@ test('start-exam.ps1 测试桩：版本矩阵、静默安装参数、错误分�
       expect(result.log).not.toContain('ACTION: INSTALL');
       expect(result.log).not.toContain('ACTION: LAUNCH');
     }
+  } finally {
+    removeDir(root);
+  }
+});
+
+test('start-exam.ps1 测试桩：schema 3 多场次、场次与时间窗口校验', async () => {
+  test.skip(process.platform !== 'win32', '仅在 Windows 验证一键开考脚本');
+  const root = createTempDataDir();
+  try {
+    const fakeInstalledExe = 'C:\\Program Files\\创新队考试系统\\ChuangxinExamSystem.exe';
+    const strictWindow = { start: '2026-12-20T09:00:00+08:00', end: '2026-12-20T10:00:00+08:00', mode: 'strict' };
+    const advisoryWindow = { start: '2026-12-20T10:00:00+08:00', end: '2026-12-20T11:00:00+08:00', mode: 'advisory' };
+
+    // 合法 schema 3 多场次包：校验通过并启动客户端
+    const okDir = path.join(root, '多场次 schema3');
+    writePackageDir(okDir, {
+      schemaVersion: 3,
+      appVersion: '2.5.0',
+      exams: [
+        { name: '第一考场', url: 'https://room1.example.com/' },
+        { name: '第二考场', url: 'https://room2.example.com/' }
+      ],
+      sessions: [
+        { sessionId: 's-1', examIndex: 0, window: strictWindow },
+        { sessionId: 's-2', examIndex: 1, window: advisoryWindow }
+      ]
+    });
+    let result = runBootstrap(okDir, ['-TestInstalledVersion', '2.5.0', '-TestInstalledExe', fakeInstalledExe]);
+    expectStatus(result, 0);
+    expect(result.log).toContain('ACTION: LAUNCH');
+    expect(result.log).toContain('exam=第一考场');
+
+    // schema 版本过高（4）中止
+    const highParts = buildPackageParts({
+      schemaVersion: 3,
+      appVersion: '2.5.0',
+      exams: [{ name: '高版本', url: 'https://high.example.com/' }],
+      sessions: [{ sessionId: 's-1', examIndex: 0, window: strictWindow }]
+    });
+    const highEntries = repackWithEdits(highParts.built.entries, {
+      editConfig(payload) {
+        payload.schemaVersion = 4;
+        payload.version = 4;
+      },
+      editManifest(manifest) {
+        manifest.schemaVersion = 4;
+        manifest.version = 4;
+      }
+    });
+    const highDir = path.join(root, 'schema4');
+    writeEntriesDir(highDir, highEntries);
+    result = runBootstrap(highDir, ['-TestInstalledVersion', '2.5.0', '-TestInstalledExe', fakeInstalledExe]);
+    expectStatus(result, 2);
+    expect(result.log + result.stderr).toContain('考试包版本过高，请升级创新队考试系统后重试。');
+
+    // 场次数量超过 8：场次信息无效
+    const nineExams = [];
+    const nineSessions = [];
+    for (let i = 0; i < 9; i += 1) {
+      nineExams.push({ name: `考场${i + 1}`, url: `https://room${i + 1}.example.com/` });
+      nineSessions.push({ sessionId: `s-${i + 1}`, examIndex: i, window: null });
+    }
+    const nineParts = buildPackageParts({
+      schemaVersion: 3,
+      appVersion: '2.5.0',
+      exams: nineExams,
+      sessions: nineSessions
+    });
+    const nineDir = path.join(root, 'nine');
+    writeEntriesDir(nineDir, nineParts.built.entries);
+    result = runBootstrap(nineDir, ['-TestInstalledVersion', '2.5.0', '-TestInstalledExe', fakeInstalledExe]);
+    expectStatus(result, 2);
+    expect(result.log + result.stderr).toContain('考试包场次信息无效，请联系组织者重新获取考试包。');
+
+    // 重复 sessionId：场次信息无效
+    const dupIdParts = buildPackageParts({
+      schemaVersion: 3,
+      appVersion: '2.5.0',
+      exams: [
+        { name: '考场一', url: 'https://dup1.example.com/' },
+        { name: '考场二', url: 'https://dup2.example.com/' }
+      ],
+      sessions: [
+        { sessionId: 'same-id', examIndex: 0, window: null },
+        { sessionId: 'same-id', examIndex: 1, window: null }
+      ]
+    });
+    const dupIdDir = path.join(root, 'dup-id');
+    writeEntriesDir(dupIdDir, dupIdParts.built.entries);
+    result = runBootstrap(dupIdDir, ['-TestInstalledVersion', '2.5.0', '-TestInstalledExe', fakeInstalledExe]);
+    expectStatus(result, 2);
+    expect(result.log + result.stderr).toContain('考试包场次信息无效，请联系组织者重新获取考试包。');
+
+    // 窗口 mode 非法：时间窗口格式无效
+    const badModeParts = buildPackageParts({
+      schemaVersion: 3,
+      appVersion: '2.5.0',
+      exams: [{ name: '坏窗口', url: 'https://badmode.example.com/' }],
+      sessions: [
+        {
+          sessionId: 's-1',
+          examIndex: 0,
+          window: { start: '2026-12-20T09:00:00+08:00', end: '2026-12-20T10:00:00+08:00', mode: 'bad' }
+        }
+      ]
+    });
+    const badModeDir = path.join(root, 'bad-mode');
+    writeEntriesDir(badModeDir, badModeParts.built.entries);
+    result = runBootstrap(badModeDir, ['-TestInstalledVersion', '2.5.0', '-TestInstalledExe', fakeInstalledExe]);
+    expectStatus(result, 2);
+    expect(result.log + result.stderr).toContain('考试包时间窗口格式无效，请联系组织者重新获取考试包。');
+
+    // 清单与配置 sessions 不一致：整包拒绝
+    const mismatchParts = buildPackageParts({
+      schemaVersion: 3,
+      appVersion: '2.5.0',
+      exams: [
+        { name: '第一考场', url: 'https://room1.example.com/' },
+        { name: '第二考场', url: 'https://room2.example.com/' }
+      ],
+      sessions: [
+        { sessionId: 's-1', examIndex: 0, window: strictWindow },
+        { sessionId: 's-2', examIndex: 1, window: advisoryWindow }
+      ]
+    });
+    const mismatchEntries = repackWithEdits(mismatchParts.built.entries, {
+      editConfig(payload) {
+        payload.package.sessions[0].window.mode = 'advisory';
+      }
+    });
+    const mismatchDir = path.join(root, 'sessions-mismatch');
+    writeEntriesDir(mismatchDir, mismatchEntries);
+    result = runBootstrap(mismatchDir, ['-TestInstalledVersion', '2.5.0', '-TestInstalledExe', fakeInstalledExe]);
+    expectStatus(result, 2);
+    expect(result.log + result.stderr).toContain('考试包清单与配置不一致，请联系组织者重新获取考试包。');
   } finally {
     removeDir(root);
   }
@@ -359,7 +499,7 @@ test('start-exam.ps1 测试桩：并发互斥量阻止重复执行', async () =>
 
     const result = runBootstrap(packageDir, [
       '-TestInstalledVersion',
-      '2.4.0',
+      '2.5.0',
       '-TestInstalledExe',
       fakeInstalledExe
     ]);

@@ -112,6 +112,8 @@
     packageExporting: false,
     packageCloseAfterCancel: false,
     packageLastPayload: null,
+    packageSelected: [],
+    packageWindows: {},
     diagnosticBusy: false,
     diagnosticTrigger: 'settings',
     diagnosticCategory: '',
@@ -347,13 +349,16 @@
       'packageExportFormView',
       'packageExportProgressView',
       'packageExportSuccessView',
-      'packageExamSelect',
+      'packageExamList',
       'packageExamEmpty',
+      'packageExamLimitHint',
       'packageDescription',
       'packageDescriptionCount',
-      'packageWindowStart',
-      'packageWindowEnd',
+      'packageWindowList',
       'packageWindowError',
+      'strictWindowHint',
+      'examTimeWindowHint',
+      'confirmWindowWarning',
       'packageExportFormError',
       'btnPackageExportCancel',
       'btnPackageExportSubmit',
@@ -775,6 +780,44 @@
     return result;
   }
 
+  function normalizeExamTimeWindow(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return null;
+    }
+    var start = typeof raw.start === 'string' ? raw.start.trim() : '';
+    var end = typeof raw.end === 'string' ? raw.end.trim() : '';
+    var startMs = Date.parse(start);
+    var endMs = Date.parse(end);
+    if (!isFinite(startMs) || !isFinite(endMs) || endMs <= startMs) {
+      return null;
+    }
+    return {
+      start: start,
+      end: end,
+      mode: raw.mode === 'strict' ? 'strict' : 'advisory'
+    };
+  }
+
+  function formatWindowTimeLabel(iso) {
+    var match = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}(?::\d{2})?)(?:\.\d+)?(Z|[+-]\d{2}:\d{2})$/.exec(String(iso || ''));
+    if (!match) {
+      return String(iso || '');
+    }
+    var offset = match[3] === 'Z' ? '+00:00' : match[3];
+    return match[1] + ' ' + match[2] + '（UTC' + offset + '）';
+  }
+
+  function formatExamWindowRange(win) {
+    if (!win) {
+      return '';
+    }
+    return formatWindowTimeLabel(win.start) + ' 至 ' + formatWindowTimeLabel(win.end);
+  }
+
+  function windowModeLabel(mode) {
+    return mode === 'strict' ? '严格' : '建议';
+  }
+
   function normalizeExam(raw) {
     if (!raw || typeof raw !== 'object') {
       return null;
@@ -802,7 +845,8 @@
       favorite: raw.favorite === true,
       notes: typeof raw.notes === 'string' ? raw.notes : '',
       patrolEnabled: typeof raw.patrolEnabled === 'boolean' ? raw.patrolEnabled : null,
-      keyboardLockEnabled: typeof raw.keyboardLockEnabled === 'boolean' ? raw.keyboardLockEnabled : null
+      keyboardLockEnabled: typeof raw.keyboardLockEnabled === 'boolean' ? raw.keyboardLockEnabled : null,
+      timeWindow: normalizeExamTimeWindow(raw.timeWindow)
     };
   }
 
@@ -1199,6 +1243,19 @@
       url.title = exam.url;
     }
     text.appendChild(url);
+
+    if (exam.timeWindow) {
+      var windowBadge = document.createElement('p');
+      windowBadge.className = 'exam-window-badge' + (exam.timeWindow.mode === 'strict' ? ' is-strict' : '');
+      windowBadge.dataset.mode = exam.timeWindow.mode;
+      windowBadge.textContent =
+        (exam.timeWindow.mode === 'strict' ? '严格时间窗' : '建议时间窗') +
+        '：' + formatExamWindowRange(exam.timeWindow);
+      windowBadge.title =
+        '时间窗口：' + windowModeLabel(exam.timeWindow.mode) + '（' +
+        exam.timeWindow.start + ' 至 ' + exam.timeWindow.end + '）';
+      text.appendChild(windowBadge);
+    }
 
     if (exam.group || exam.tags.length > 0) {
       var tagsBox = document.createElement('div');
@@ -2933,6 +2990,7 @@
     'profile-import': '导入方案',
     'exam-package-export': '导出考试包',
     'exam-package-import': '导入考试包',
+    'exam-window-blocked': '时间窗口阻止进入',
     'settings-reset': '恢复默认设置',
     'backup-restore': '恢复备份',
     'url-check': '检测网址连通性',
@@ -4128,11 +4186,12 @@
     if (dom.packageDescription) {
       dom.packageDescription.addEventListener('input', handlePackageDescriptionInput);
     }
-    if (dom.packageWindowStart) {
-      dom.packageWindowStart.addEventListener('input', hidePackageWindowError);
+    if (dom.packageExamList) {
+      dom.packageExamList.addEventListener('change', handlePackageExamToggle);
     }
-    if (dom.packageWindowEnd) {
-      dom.packageWindowEnd.addEventListener('input', hidePackageWindowError);
+    if (dom.packageWindowList) {
+      dom.packageWindowList.addEventListener('input', handlePackageWindowInput);
+      dom.packageWindowList.addEventListener('change', handlePackageWindowInput);
     }
     if (dom.btnOpenAuditLogs) {
       dom.btnOpenAuditLogs.addEventListener('click', openAuditModal);
@@ -5573,6 +5632,9 @@
         if (res && res.cancelled) {
           return;
         }
+        if (res && res.windowBlocked) {
+          return;
+        }
         toast(pickError(res), 'error');
       })
       .catch(function () {
@@ -5709,6 +5771,7 @@
 
     dom.fieldName.value = exam ? exam.name : '';
     dom.fieldUrl.value = exam ? exam.url : '';
+    applyFormTimeWindowUI(exam ? exam.timeWindow : null);
     dom.fieldIcon.value = exam && exam.icon ? exam.icon : '';
     if (dom.fieldGroup) {
       dom.fieldGroup.value = exam ? exam.group : '';
@@ -5744,6 +5807,32 @@
         /* 忽略选中失败 */
       }
     });
+  }
+
+  function applyFormTimeWindowUI(win) {
+    var isStrict = Boolean(win && win.mode === 'strict');
+    if (dom.fieldUrl) {
+      dom.fieldUrl.readOnly = isStrict;
+      if (isStrict) {
+        dom.fieldUrl.setAttribute('aria-readonly', 'true');
+      } else {
+        dom.fieldUrl.removeAttribute('aria-readonly');
+      }
+    }
+    if (dom.strictWindowHint) {
+      dom.strictWindowHint.hidden = !isStrict;
+    }
+    if (dom.examTimeWindowHint) {
+      if (win) {
+        dom.examTimeWindowHint.textContent = isStrict
+          ? '时间窗口（只读）：严格，' + formatExamWindowRange(win)
+          : '时间窗口：建议，' + formatExamWindowRange(win) + '；修改网址后该时间窗口仍随本考试保留并生效。';
+        dom.examTimeWindowHint.hidden = false;
+      } else {
+        dom.examTimeWindowHint.textContent = '';
+        dom.examTimeWindowHint.hidden = true;
+      }
+    }
   }
 
   function closeForm() {
@@ -6060,6 +6149,9 @@
     if (dom.btnConfirmOk) {
       dom.btnConfirmOk.disabled = false;
       dom.btnConfirmOk.textContent = '删除';
+    }
+    if (dom.confirmWindowWarning) {
+      dom.confirmWindowWarning.hidden = !(exam.timeWindow && exam.timeWindow.mode === 'strict');
     }
 
     showModal(dom.confirmModal, dom.btnConfirmCancel);
@@ -6395,47 +6487,226 @@
     }
   }
 
-  function syncPackageExamOptions() {
-    if (!dom.packageExamSelect) {
-      return;
-    }
-    var custom = state.exams.filter(function (exam) {
+  function getCustomPackageExams() {
+    return state.exams.filter(function (exam) {
       return exam && !exam.builtin;
     });
-    var current = dom.packageExamSelect.value;
-    dom.packageExamSelect.replaceChildren();
+  }
+
+  function getSelectedPackageExams() {
+    var custom = getCustomPackageExams();
+    var selected = [];
+    custom.forEach(function (exam) {
+      if (state.packageSelected.indexOf(exam.id) !== -1) {
+        selected.push(exam);
+      }
+    });
+    state.packageSelected = selected.map(function (exam) {
+      return exam.id;
+    });
+    return selected;
+  }
+
+  function ensurePackageWindowDraft(examId) {
+    if (!state.packageWindows[examId]) {
+      state.packageWindows[examId] = { start: '', end: '', mode: 'advisory' };
+    }
+    return state.packageWindows[examId];
+  }
+
+  function renderPackageExamList() {
+    if (!dom.packageExamList) {
+      return;
+    }
+    var custom = getCustomPackageExams();
+    var selectedIds = getSelectedPackageExams().map(function (exam) {
+      return exam.id;
+    });
+    dom.packageExamList.replaceChildren();
 
     if (!custom.length) {
-      var emptyOption = document.createElement('option');
-      emptyOption.value = '';
-      emptyOption.textContent = '暂无可导出的自定义考试';
-      dom.packageExamSelect.appendChild(emptyOption);
-      dom.packageExamSelect.disabled = true;
       if (dom.packageExamEmpty) {
         dom.packageExamEmpty.hidden = false;
+      }
+      if (dom.packageExamLimitHint) {
+        dom.packageExamLimitHint.hidden = true;
       }
       if (dom.btnPackageExportSubmit) {
         dom.btnPackageExportSubmit.disabled = true;
       }
+      renderPackageWindowList();
       return;
     }
 
+    var limitReached = selectedIds.length >= 8;
     custom.forEach(function (exam) {
-      var option = document.createElement('option');
-      option.value = exam.id;
-      option.textContent = exam.name;
-      dom.packageExamSelect.appendChild(option);
+      var checked = selectedIds.indexOf(exam.id) !== -1;
+      var item = document.createElement('label');
+      item.className = 'package-exam-item' + (checked ? ' is-selected' : '');
+      item.dataset.examId = exam.id;
+
+      var input = document.createElement('input');
+      input.type = 'checkbox';
+      input.dataset.packageExam = exam.id;
+      input.checked = checked;
+      input.disabled = !checked && limitReached;
+      input.setAttribute('aria-label', '选择考试 ' + exam.name);
+      item.appendChild(input);
+
+      var body = document.createElement('span');
+      body.className = 'package-exam-body';
+
+      var name = document.createElement('span');
+      name.className = 'package-exam-name';
+      name.textContent = exam.name;
+      body.appendChild(name);
+
+      var url = document.createElement('span');
+      url.className = 'package-exam-url';
+      url.textContent = exam.url || '';
+      body.appendChild(url);
+
+      if (exam.group) {
+        var group = document.createElement('span');
+        group.className = 'package-exam-group';
+        group.textContent = exam.group;
+        body.appendChild(group);
+      }
+
+      item.appendChild(body);
+      dom.packageExamList.appendChild(item);
     });
-    dom.packageExamSelect.disabled = false;
+
     if (dom.packageExamEmpty) {
       dom.packageExamEmpty.hidden = true;
     }
+    if (dom.packageExamLimitHint) {
+      dom.packageExamLimitHint.hidden = !limitReached;
+    }
     if (dom.btnPackageExportSubmit) {
-      dom.btnPackageExportSubmit.disabled = false;
+      dom.btnPackageExportSubmit.disabled = selectedIds.length === 0;
     }
-    if (current && custom.some(function (exam) { return exam.id === current; })) {
-      dom.packageExamSelect.value = current;
+    renderPackageWindowList();
+  }
+
+  function renderPackageWindowList() {
+    if (!dom.packageWindowList) {
+      return;
     }
+    var selected = getSelectedPackageExams();
+    dom.packageWindowList.replaceChildren();
+    if (!selected.length) {
+      var empty = document.createElement('p');
+      empty.className = 'package-hint';
+      empty.textContent = '勾选考试后可在此逐场设置时间窗口；未填写起止时间视为不设置窗口。';
+      dom.packageWindowList.appendChild(empty);
+      return;
+    }
+    selected.forEach(function (exam) {
+      var draft = ensurePackageWindowDraft(exam.id);
+      var row = document.createElement('div');
+      row.className = 'package-window-item';
+      row.dataset.examId = exam.id;
+
+      var title = document.createElement('p');
+      title.className = 'package-window-title';
+      title.textContent = exam.name;
+      row.appendChild(title);
+
+      var grid = document.createElement('div');
+      grid.className = 'package-time-row package-window-grid';
+
+      var makeField = function (labelText, control) {
+        var label = document.createElement('label');
+        label.className = 'package-time-field';
+        var span = document.createElement('span');
+        span.textContent = labelText;
+        label.appendChild(span);
+        label.appendChild(control);
+        return label;
+      };
+
+      var startInput = document.createElement('input');
+      startInput.className = 'input';
+      startInput.type = 'datetime-local';
+      startInput.dataset.windowStart = exam.id;
+      startInput.value = draft.start || '';
+
+      var endInput = document.createElement('input');
+      endInput.className = 'input';
+      endInput.type = 'datetime-local';
+      endInput.dataset.windowEnd = exam.id;
+      endInput.value = draft.end || '';
+
+      var modeSelect = document.createElement('select');
+      modeSelect.className = 'filter-select package-mode-select';
+      modeSelect.dataset.windowMode = exam.id;
+      [
+        ['advisory', '仅提示（时间窗外仍可进入）'],
+        ['strict', '严格（时间窗外不可进入）']
+      ].forEach(function (opt) {
+        var option = document.createElement('option');
+        option.value = opt[0];
+        option.textContent = opt[1];
+        modeSelect.appendChild(option);
+      });
+      modeSelect.value = draft.mode === 'strict' ? 'strict' : 'advisory';
+
+      grid.appendChild(makeField('开始时间', startInput));
+      grid.appendChild(makeField('结束时间', endInput));
+      grid.appendChild(makeField('窗口模式', modeSelect));
+      row.appendChild(grid);
+      dom.packageWindowList.appendChild(row);
+    });
+  }
+
+  function handlePackageExamToggle(event) {
+    var target = event.target;
+    var id = target && target.getAttribute ? target.getAttribute('data-package-exam') : '';
+    if (!id) {
+      return;
+    }
+    if (target.checked === true) {
+      if (state.packageSelected.indexOf(id) === -1) {
+        if (state.packageSelected.length >= 8) {
+          target.checked = false;
+          showPackageFormError('最多选择 8 场考试');
+          return;
+        }
+        state.packageSelected.push(id);
+      }
+    } else {
+      state.packageSelected = state.packageSelected.filter(function (item) {
+        return item !== id;
+      });
+    }
+    showPackageFormError('');
+    hidePackageWindowError();
+    renderPackageExamList();
+  }
+
+  function handlePackageWindowInput(event) {
+    var target = event.target;
+    if (!target || !target.dataset) {
+      return;
+    }
+    var id = target.dataset.windowStart || target.dataset.windowEnd || target.dataset.windowMode || '';
+    if (!id) {
+      return;
+    }
+    var draft = ensurePackageWindowDraft(id);
+    if (target.dataset.windowStart) {
+      draft.start = target.value || '';
+    } else if (target.dataset.windowEnd) {
+      draft.end = target.value || '';
+    } else if (target.dataset.windowMode) {
+      draft.mode = target.value === 'strict' ? 'strict' : 'advisory';
+    }
+    hidePackageWindowError();
+  }
+
+  function syncPackageExamOptions() {
+    renderPackageExamList();
   }
 
   function openPackageExportModal() {
@@ -6446,17 +6717,14 @@
     state.packageExporting = false;
     state.packageCloseAfterCancel = false;
     state.packageLastPayload = null;
+    var custom = getCustomPackageExams();
+    state.packageSelected = custom.length ? [custom[0].id] : [];
+    state.packageWindows = {};
     if (dom.packageDescription) {
       dom.packageDescription.value = '';
     }
     if (dom.packageDescriptionCount) {
       dom.packageDescriptionCount.textContent = '0';
-    }
-    if (dom.packageWindowStart) {
-      dom.packageWindowStart.value = '';
-    }
-    if (dom.packageWindowEnd) {
-      dom.packageWindowEnd.value = '';
     }
     showPackageFormError('');
     hidePackageWindowError();
@@ -6467,11 +6735,10 @@
     resetPackageFormButtons();
     setPackageExportView('form');
     syncPackageExamOptions();
+    var firstCheckbox = dom.packageExamList ? dom.packageExamList.querySelector('input[type="checkbox"]') : null;
     showModal(
       dom.packageExportModal,
-      dom.packageExamSelect && !dom.packageExamSelect.disabled
-        ? dom.packageExamSelect
-        : dom.btnPackageExportCancel
+      firstCheckbox || dom.btnPackageExportCancel
     );
   }
 
@@ -6501,47 +6768,76 @@
     dom.packageDescriptionCount.textContent = String(Math.min(length, 500));
   }
 
+  function normalizePackageUrlKey(url) {
+    var text = typeof url === 'string' ? url.trim() : '';
+    try {
+      return new URL(text).href;
+    } catch (err) {
+      return text;
+    }
+  }
+
   function validatePackageForm() {
-    var custom = state.exams.filter(function (exam) {
-      return exam && !exam.builtin;
-    });
-    var examId = dom.packageExamSelect ? dom.packageExamSelect.value : '';
+    var custom = getCustomPackageExams();
     if (!custom.length) {
       return { ok: false, error: '还没有自定义考试，请先新建考试' };
     }
-    if (!examId) {
-      return { ok: false, error: '请选择要导出的考试' };
+    var selected = getSelectedPackageExams();
+    if (!selected.length) {
+      return { ok: false, error: '请至少选择一场考试' };
+    }
+    if (selected.length > 8) {
+      return { ok: false, error: '最多选择 8 场考试' };
     }
     var description = dom.packageDescription ? dom.packageDescription.value : '';
     if (Array.from(description).length > 500) {
       return { ok: false, error: '考试说明不能超过 500 个字符' };
     }
-    var startValue = dom.packageWindowStart ? dom.packageWindowStart.value.trim() : '';
-    var endValue = dom.packageWindowEnd ? dom.packageWindowEnd.value.trim() : '';
-    if ((!startValue && endValue) || (startValue && !endValue)) {
-      return { ok: false, windowError: '请同时填写开始时间和结束时间' };
-    }
-    var startIso = '';
-    var endIso = '';
-    if (startValue && endValue) {
-      var startInfo = parseLocalDateTimeInput(startValue);
-      var endInfo = parseLocalDateTimeInput(endValue);
-      if (!startInfo || !endInfo) {
-        return { ok: false, windowError: '请填写有效的时间' };
+    var seenUrls = Object.create(null);
+    var sessions = [];
+    for (var i = 0; i < selected.length; i += 1) {
+      var exam = selected[i];
+      var urlKey = normalizePackageUrlKey(exam.url);
+      if (seenUrls[urlKey]) {
+        return { ok: false, error: '所选考试中存在相同网址，请只保留一场' };
       }
-      if (endInfo.timestamp <= startInfo.timestamp) {
-        return { ok: false, windowError: '结束时间必须晚于开始时间' };
+      seenUrls[urlKey] = true;
+      var draft = ensurePackageWindowDraft(exam.id);
+      var startValue = String(draft.start || '').trim();
+      var endValue = String(draft.end || '').trim();
+      var mode = draft.mode === 'strict' ? 'strict' : 'advisory';
+      if (mode === 'strict' && !startValue && !endValue) {
+        return { ok: false, windowError: '严格时间窗口必须填写开始时间和结束时间' };
       }
-      startIso = startInfo.iso;
-      endIso = endInfo.iso;
+      if ((!startValue && endValue) || (startValue && !endValue)) {
+        return { ok: false, windowError: '请同时填写开始时间和结束时间' };
+      }
+      var startIso = '';
+      var endIso = '';
+      if (startValue && endValue) {
+        var startInfo = parseLocalDateTimeInput(startValue);
+        var endInfo = parseLocalDateTimeInput(endValue);
+        if (!startInfo || !endInfo) {
+          return { ok: false, windowError: '请填写有效的时间' };
+        }
+        if (endInfo.timestamp <= startInfo.timestamp) {
+          return { ok: false, windowError: '结束时间必须晚于开始时间' };
+        }
+        startIso = startInfo.iso;
+        endIso = endInfo.iso;
+      }
+      sessions.push({
+        examId: exam.id,
+        start: startIso,
+        end: endIso,
+        mode: startIso ? mode : 'advisory'
+      });
     }
     return {
       ok: true,
       payload: {
-        examId: examId,
-        description: description,
-        start: startIso,
-        end: endIso
+        sessions: sessions,
+        description: description
       }
     };
   }
@@ -6667,10 +6963,22 @@
             dom.packageExportSuccessName.textContent = res.fileName || '';
           }
           if (dom.packageExportSuccessDetail) {
-            dom.packageExportSuccessDetail.textContent =
-              '版本：v' + (res.appVersion || '') +
-              '　考试：' + (res.examName || '') +
-              '　保存位置：' + (res.path || '');
+            var sessionCount = Number(res.sessionCount) || 1;
+            var examNames = Array.isArray(res.examNames) && res.examNames.length
+              ? res.examNames
+              : (res.examName ? [res.examName] : []);
+            var detailText = '版本：v' + (res.appVersion || '') +
+              '　场次：' + sessionCount + ' 场';
+            if (sessionCount > 1) {
+              detailText += '　保存位置：' + (res.path || '');
+              if (examNames.length) {
+                detailText += '\n场次：' + examNames.join('、');
+              }
+            } else {
+              detailText += '　考试：' + (res.examName || examNames[0] || '') +
+                '　保存位置：' + (res.path || '');
+            }
+            dom.packageExportSuccessDetail.textContent = detailText;
           }
           setPackageExportView('success');
           toast('考试包已生成：' + (res.fileName || ''), 'success');
