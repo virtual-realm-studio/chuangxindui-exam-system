@@ -514,9 +514,9 @@
 | 项目 | 版本 |
 | --- | --- |
 | Electron | 45.8.2 |
-| Chromium | 156.0.8078.129 |
-| V8 | 15.6.75.95-electron |
-| Node.js（运行时） | 24.23.0 |
+| Chromium | 156.0.8078.159 |
+| V8 |15.6.75.113electron.c7ba4130c1049e77 |
+| Node.js（运行时） | 24.24.0 |
 | electron-builder | 26.18.1 |
 | electron-updater | 6.8.12 |
 | Playwright Test（`@playwright/test`） | 1.66.0 |
