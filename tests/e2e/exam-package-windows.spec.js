@@ -303,6 +303,8 @@ test('start-exam.ps1 测试桩：版本矩阵、静默安装参数、错误分�
     for (const item of tamperCases) {
       const tamperedDir = path.join(root, item.name);
       writePackageDir(tamperedDir, {
+        schemaVersion: 3,
+        appVersion: '2.5.0',
         examName: '篡改考试',
         examUrl: 'https://tamper.example.com/'
       });
@@ -420,12 +422,20 @@ test('start-exam.ps1 测试桩：schema 3 多场次、场次与时间窗口校�
         {
           sessionId: 's-1',
           examIndex: 0,
-          window: { start: '2026-12-20T09:00:00+08:00', end: '2026-12-20T10:00:00+08:00', mode: 'bad' }
+          window: { start: '2026-12-20T09:00:00+08:00', end: '2026-12-20T10:00:00+08:00', mode: 'strict' }
         }
       ]
     });
+    const badModeEntries = repackWithEdits(badModeParts.built.entries, {
+      editConfig(payload) {
+        payload.package.sessions[0].window.mode = 'bad';
+      },
+      editManifest(manifest) {
+        manifest.sessions[0].window.mode = 'bad';
+      }
+    });
     const badModeDir = path.join(root, 'bad-mode');
-    writeEntriesDir(badModeDir, badModeParts.built.entries);
+    writeEntriesDir(badModeDir, badModeEntries);
     result = runBootstrap(badModeDir, ['-TestInstalledVersion', '2.5.0', '-TestInstalledExe', fakeInstalledExe]);
     expectStatus(result, 2);
     expect(result.log + result.stderr).toContain('考试包时间窗口格式无效，请联系组织者重新获取考试包。');
