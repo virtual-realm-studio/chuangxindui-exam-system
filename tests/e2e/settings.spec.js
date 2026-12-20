@@ -256,6 +256,42 @@ test('启动、托盘、通知与提示开关持久化', async () => {
   await expect(page.locator('#toggleSoundUpdateDone')).toBeChecked();
 });
 
+test('没有可拖拽卡片时隐藏拖拽排序提示', async () => {
+  // 仅内置考试：固定置顶且不可拖拽，不显示提示
+  await restartWithSeed({ examSort: 'custom', exams: [] });
+  await expect(page.locator('.exam-card')).toHaveCount(1);
+  await expect(page.locator('.exam-card.is-builtin')).toHaveCount(1);
+  await expect(page.locator('#examSortHint')).toBeHidden();
+
+  // 仅 1 个自定义考试：无法调整顺序，仍隐藏提示
+  await restartWithSeed({
+    examSort: 'custom',
+    exams: [
+      { id: 'solo', name: '单个考试', url: 'https://solo.example.com/', icon: '', createdAt: 100 }
+    ]
+  });
+  await expect(page.locator('.exam-card:not(.is-builtin)')).toHaveCount(1);
+  await expect(page.locator('#examSortHint')).toBeHidden();
+
+  // 2 个自定义考试：可拖拽调整顺序，显示提示
+  await restartWithSeed({
+    examSort: 'custom',
+    exams: [
+      { id: 'drag-a', name: '拖拽 A', url: 'https://a.example.com/', icon: '', createdAt: 100 },
+      { id: 'drag-b', name: '拖拽 B', url: 'https://b.example.com/', icon: '', createdAt: 200 }
+    ]
+  });
+  await expect(page.locator('.exam-card:not(.is-builtin)')).toHaveCount(2);
+  await expect(page.locator('#examSortHint')).toBeVisible();
+
+  // 删除到只剩 1 个自定义考试后再次隐藏
+  await page.locator('.exam-card:not(.is-builtin) [data-action="delete"]').first().click();
+  await expect(page.locator('#confirmModal')).toBeVisible();
+  await page.click('#btnConfirmOk');
+  await expect(page.locator('.exam-card:not(.is-builtin)')).toHaveCount(1);
+  await expect(page.locator('#examSortHint')).toBeHidden();
+});
+
 test('考试列表支持拖拽排序、排序方式与列表视图', async () => {
   await restartWithSeed({
     exams: [
@@ -500,6 +536,25 @@ test('恢复默认设置保留考试并重置个性化项', async () => {
   await page.click('#btnSettings');
   await page.click('#btnResetSettings');
   await expect(page.locator('#resetModal')).toBeVisible();
+  // 初始焦点落在「取消」，视觉顺序仍为「取消」在左；首个 Tab 不直接落到破坏性按钮
+  await expect
+    .poll(() => page.evaluate(() => document.activeElement && document.activeElement.id))
+    .toBe('btnResetCancel');
+  const resetButtonOrder = await page.evaluate(() => {
+    const cancel = document.getElementById('btnResetCancel').getBoundingClientRect();
+    const ok = document.getElementById('btnResetOk').getBoundingClientRect();
+    return { cancelLeft: cancel.left, okLeft: ok.left };
+  });
+  expect(resetButtonOrder.cancelLeft).toBeLessThan(resetButtonOrder.okLeft);
+  await page.keyboard.press('Tab');
+  await expect
+    .poll(() =>
+      page.evaluate(() => ({
+        id: document.activeElement && document.activeElement.id,
+        label: document.activeElement && document.activeElement.getAttribute('aria-label')
+      }))
+    )
+    .toEqual({ id: '', label: '关闭' });
   await page.click('#btnResetOk');
   await expect(page.locator('#resetModal')).toBeHidden();
   await expect(page.locator('.toast').filter({ hasText: '已恢复默认设置' })).toBeVisible();

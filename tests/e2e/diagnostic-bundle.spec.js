@@ -140,6 +140,46 @@ async function openDiagnosticModal() {
   await expect(page.locator('#diagnosticBundleModal')).toBeVisible();
 }
 
+// 替换主进程 shell.showItemInFolder，避免 E2E 在无桌面/CI 环境真的拉起文件管理器
+async function stubShowItemInFolder() {
+  await app.evaluate(({ shell }) => {
+    global.__e2eShowItemCalls = [];
+    shell.showItemInFolder = (filePath) => {
+      global.__e2eShowItemCalls.push(filePath);
+    };
+  });
+}
+
+async function getShowItemCalls() {
+  return app.evaluate(() => (global.__e2eShowItemCalls || []).slice());
+}
+
+// 断言长内容弹窗在首个滚动位置即可看到底部操作按钮
+async function getStickyFootInfo(layerId, buttonId) {
+  return page.evaluate(
+    ({ layerId, buttonId }) => {
+      const layer = document.getElementById(layerId);
+      const panel = layer.querySelector('.modal');
+      const button = document.getElementById(buttonId);
+      const foot = button.closest('.modal-foot');
+      const panelRect = panel.getBoundingClientRect();
+      const buttonRect = button.getBoundingClientRect();
+      return {
+        position: getComputedStyle(foot).position,
+        overflow: panel.scrollHeight > panel.clientHeight,
+        scrollTop: panel.scrollTop,
+        visible:
+          buttonRect.width > 0 &&
+          buttonRect.height > 0 &&
+          buttonRect.top >= panelRect.top - 1 &&
+          buttonRect.bottom <= panelRect.bottom + 1 &&
+          buttonRect.bottom <= window.innerHeight + 1
+      };
+    },
+    { layerId, buttonId }
+  );
+}
+
 async function startExamDirect(examId) {
   const result = await page.evaluate((id) => window.homeAPI.startExam(id), examId);
   expect(result).toEqual({ ok: true });
@@ -566,6 +606,7 @@ test('设置页入口、隐私说明、旧版导出文案与完整生成（脱�
       ]
     }
   });
+  await stubShowItemInFolder();
 
   const username = os.userInfo().username;
   const hostname = os.hostname();
@@ -667,6 +708,13 @@ test('设置页入口、隐私说明、旧版导出文案与完整生成（脱�
   }
   await expect(page.locator('#includeScreenshot')).not.toBeChecked();
   await expect(page.locator('#btnDiagnosticSubmit')).toHaveText('生成诊断包');
+  // 长内容弹窗：隐私说明与表单超出首屏时，底部操作区吸底且无需滚动即可看到按钮
+  expect(await getStickyFootInfo('diagnosticBundleModal', 'btnDiagnosticSubmit')).toEqual({
+    position: 'sticky',
+    overflow: true,
+    scrollTop: 0,
+    visible: true
+  });
   await page.click('#btnDiagnosticCancel');
   await expect(page.locator('#diagnosticBundleModal')).toBeHidden();
   expect((await getDialogs(app)).length).toBe(dialogsBefore);
@@ -686,6 +734,15 @@ test('设置页入口、隐私说明、旧版导出文案与完整生成（脱�
   const zipPath = `${target}.zip`;
   expect(fs.existsSync(zipPath)).toBe(true);
   expect(path.basename(zipPath)).toMatch(/^diagnostic-output\.zip$/);
+
+  // 成功页「打开所在目录」：通过 IPC 调用 shell.showItemInFolder 定位刚生成的诊断包
+  await expect(page.locator('#btnDiagnosticOpenFolder')).toBeVisible();
+  await expect(page.locator('#btnDiagnosticOpenFolder')).toHaveText('打开所在目录');
+  expect(await getShowItemCalls()).toEqual([]);
+  await page.click('#btnDiagnosticOpenFolder');
+  await expect.poll(getShowItemCalls).toEqual([zipPath]);
+  await expect(page.locator('#diagnosticBundleSuccessView')).toBeVisible();
+  await expect(page.locator('#diagnosticBundleModal')).toBeVisible();
 
   const saveDialog = (await getDialogs(app)).find((dialog) => dialog.title === '生成诊断包' && dialog.defaultPath);
   expect(saveDialog).toBeTruthy();
@@ -897,6 +954,29 @@ test('设置页入口、隐私说明、旧版导出文案与完整生成（脱�
   expect(exportAudit.detail.formatVersion).toBe(1);
   expect(exportAudit.detail.path).toBeUndefined();
   expect(textOf(files, 'logs/audit.log')).not.toContain('diagnostic-bundle-export');
+
+  // 「打开所在目录」失败：文件已被移动/删除时给出提示，不调用系统文件管理器
+  const callsBeforeMissing = await getShowItemCalls();
+  const movedPath = `${zipPath}.moved`;
+  fs.renameSync(zipPath, movedPath);
+  await page.click('#btnDiagnosticOpenFolder');
+  await expect(
+    page.locator('.toast').filter({ hasText: '找不到诊断包文件，可能已被移动或删除' })
+  ).toBeVisible();
+  expect(await getShowItemCalls()).toEqual(callsBeforeMissing);
+  fs.renameSync(movedPath, zipPath);
+
+  // 系统文件管理器调用异常时同样提示手动前往保存位置
+  await app.evaluate(({ shell }) => {
+    shell.showItemInFolder = () => {
+      throw new Error('shell unavailable');
+    };
+  });
+  await page.click('#btnDiagnosticOpenFolder');
+  await expect(
+    page.locator('.toast').filter({ hasText: '无法打开所在目录，请手动前往保存位置' })
+  ).toBeVisible();
+  await expect(page.locator('#diagnosticBundleSuccessView')).toBeVisible();
 
   // 旧版 .txt 导出保持原行为与 Toast
   const txtTarget = path.join(dataDir, 'legacy-diagnostic');

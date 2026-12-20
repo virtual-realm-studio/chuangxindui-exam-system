@@ -565,6 +565,7 @@ test.describe('练习模式 E2E', () => {
     const card = page.locator('.setting-card').filter({ hasText: '设备彩排' });
     await expect(card).toBeVisible();
     await expect(page.locator('#practiceCardRecent')).toContainText('尚未进行设备彩排');
+    await expect(page.locator('#btnClearPracticeData')).toBeDisabled();
     await page.locator('#settingsSearch').fill('练习');
     await expect(page.locator('.setting-card').filter({ has: page.locator('#btnPracticeFromSettings') })).toBeVisible();
     await page.locator('#settingsSearch').fill('');
@@ -583,6 +584,14 @@ test.describe('练习模式 E2E', () => {
     await expect(page.locator('#practiceRecent')).toContainText('尚未进行设备彩排');
     await expect(page.locator('#btnPracticeStart')).toBeDisabled();
     await expect(page.locator('#btnRunPracticeCheck')).toContainText('开始检查');
+    // 没有彩排记录：清除按钮禁用，直接调用接口也直接返回无记录且不弹确认框
+    await expect(page.locator('#btnPracticeClearFoot')).toBeDisabled();
+    const dialogsBeforeEmptyClear = (await getDialogs(app)).length;
+    expect(await page.evaluate(() => window.homeAPI.clearPracticeData())).toEqual({
+      ok: false,
+      error: '暂无可清除的彩排记录'
+    });
+    expect((await getDialogs(app)).length).toBe(dialogsBeforeEmptyClear);
 
     await page.selectOption('#practiceExam', 'exam-practice-ui');
     await runPracticeCheck('exam-practice-ui');
@@ -592,6 +601,26 @@ test.describe('练习模式 E2E', () => {
     expect(ids).toEqual(['os', 'power', 'display', 'update', 'connectivity', 'time', 'remote']);
     await expect(page.locator('#btnRunPracticeCheck')).toContainText('重新检查');
     await expect(page.locator('#btnPracticeStart')).toBeEnabled();
+    // 检查结果展开后弹窗超出一屏时，底部操作区吸底且无需滚动即可看到按钮
+    const footInfo = await page.evaluate(() => {
+      const panel = document.querySelector('#practiceModal .modal');
+      const foot = document.querySelector('#practiceModal .modal-foot');
+      const button = document.getElementById('btnPracticeStart');
+      const panelRect = panel.getBoundingClientRect();
+      const buttonRect = button.getBoundingClientRect();
+      return {
+        position: getComputedStyle(foot).position,
+        overflow: panel.scrollHeight > panel.clientHeight,
+        scrollTop: panel.scrollTop,
+        visible:
+          buttonRect.width > 0 &&
+          buttonRect.height > 0 &&
+          buttonRect.top >= panelRect.top - 1 &&
+          buttonRect.bottom <= panelRect.bottom + 1 &&
+          buttonRect.bottom <= window.innerHeight + 1
+      };
+    });
+    expect(footInfo).toEqual({ position: 'sticky', overflow: true, scrollTop: 0, visible: true });
     const audit = readAudit();
     const checkLog = audit.filter((entry) => entry.event === 'practice-check').pop();
     expect(checkLog).toBeTruthy();
@@ -1005,6 +1034,7 @@ test.describe('练习模式 E2E', () => {
     await expect(page.locator('#practiceCardRecent')).toContainText('清除考试');
     await expect(page.locator('#practiceCardRecent')).toContainText('已完成');
     await expect(page.locator('#practiceCardRecent')).toContainText('检查警告 1 项');
+    await expect(page.locator('#btnClearPracticeData')).toBeEnabled();
 
     // 取消清除
     const dialogsBefore = (await getDialogs(app)).length;
@@ -1023,6 +1053,7 @@ test.describe('练习模式 E2E', () => {
     // 练习进行中通过主界面 API 清除会被拒绝
     await page.click('#btnBack');
     await openPracticeModal();
+    await expect(page.locator('#btnPracticeClearFoot')).toBeEnabled();
     await runPracticeCheck('exam-clear');
     await startPracticeFromModal({ confirm: true });
     await expect.poll(async () => (await practiceWindows()).length).toBe(1);
@@ -1048,6 +1079,7 @@ test.describe('练习模式 E2E', () => {
     await expect.poll(() => fs.existsSync(practicePath(dataDir))).toBe(false);
     await expect(page.locator('.toast').filter({ hasText: '已清除彩排数据' })).toBeVisible();
     await expect(page.locator('#practiceCardRecent')).toContainText('尚未进行设备彩排');
+    await expect(page.locator('#btnClearPracticeData')).toBeDisabled();
     expect(Buffer.compare(fs.readFileSync(path.join(dataDir, 'data.json')), dataBeforeClear)).toBe(0);
     expect(fs.existsSync(path.join(dataDir, 'backups'))).toBe(backupsExisted);
     if (backupsExisted) {
@@ -1059,6 +1091,26 @@ test.describe('练习模式 E2E', () => {
     expect(clearLog).toBeTruthy();
     expect(clearLog.detail.hadRecord).toBe(true);
     expect(fs.existsSync(sessionPath(dataDir))).toBe(false);
+
+    // 清除后无记录：点击禁用按钮与直接调用接口均不弹确认框、不再新增审计
+    const dialogsAfterClear = (await getDialogs(app)).length;
+    await page.evaluate(() => document.getElementById('btnClearPracticeData').click());
+    await page.waitForTimeout(150);
+    expect((await getDialogs(app)).length).toBe(dialogsAfterClear);
+    expect(await page.evaluate(() => window.homeAPI.clearPracticeData())).toEqual({
+      ok: false,
+      error: '暂无可清除的彩排记录'
+    });
+    expect((await getDialogs(app)).length).toBe(dialogsAfterClear);
+    expect(readAudit().filter((entry) => entry.event === 'practice-data-clear')).toHaveLength(1);
+    await page.click('#btnPracticeFromSettings');
+    await expect(page.locator('#practiceModal')).toBeVisible();
+    await expect(page.locator('#btnPracticeClearFoot')).toBeDisabled();
+    expect(await page.evaluate(() => window.homeAPI.clearPracticeData())).toEqual({
+      ok: false,
+      error: '暂无可清除的彩排记录'
+    });
+    expect((await getDialogs(app)).length).toBe(dialogsAfterClear);
   });
 
   test('练习异常退出：重启提示一次、清理临时数据且不触发正式会话重开', async () => {

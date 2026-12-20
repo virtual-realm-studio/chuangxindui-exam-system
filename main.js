@@ -2438,7 +2438,11 @@ async function clearPracticeDataWithConfirm() {
   if (isPracticeActive()) {
     return { ok: false, error: PRACTICE_BLOCKS_EXAM_BODY };
   }
-  const hadRecord = Boolean(practiceStore.readRecord());
+  const record = practiceStore.readRecord();
+  if (!record || !record.lastPracticeAt) {
+    return { ok: false, error: '暂无可清除的彩排记录' };
+  }
+  const hadRecord = true;
   const parent = getHomeWindow();
   const parentVisible = parent && parent.isVisible() ? parent : null;
   const options = {
@@ -4337,6 +4341,31 @@ function registerIpcHandlers() {
     () => ({ ok: false, error: '无效请求' })
   );
   handleHome('home:cancel-diagnostic-bundle', () => cancelDiagnosticBundle());
+  handleHome(
+    'home:show-item-in-folder',
+    (_event, targetPath) => {
+      if (typeof targetPath !== 'string' || !targetPath || targetPath.includes('\0')) {
+        return { ok: false, error: '无效的文件路径' };
+      }
+      const resolved = path.resolve(targetPath);
+      let stat = null;
+      try {
+        stat = fs.statSync(resolved);
+      } catch (err) {
+        stat = null;
+      }
+      if (!stat || !stat.isFile()) {
+        return { ok: false, error: '找不到诊断包文件，可能已被移动或删除' };
+      }
+      try {
+        shell.showItemInFolder(resolved);
+      } catch (err) {
+        return { ok: false, error: '无法打开所在目录，请手动前往保存位置' };
+      }
+      return { ok: true };
+    },
+    () => ({ ok: false, error: '无效请求' })
+  );
   handleHome('home:set-diagnostic-modal-visible', (_event, visible) => {
     diagnosticModalVisible = Boolean(visible);
     return { ok: true };

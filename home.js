@@ -117,6 +117,7 @@
     diagnosticCategory: '',
     diagnosticCloseAfterCancel: false,
     diagnosticScreenshot: false,
+    diagnosticBundlePath: '',
     diagnosticNotice: null,
     runtimeLogs: [],
     runtimeLogCategory: '',
@@ -398,6 +399,7 @@
       'diagnosticSuccessName',
       'diagnosticSuccessDetail',
       'diagnosticSuccessWarning',
+      'btnDiagnosticOpenFolder',
       'btnDiagnosticSuccessClose',
       'diagnosticFailureMessage',
       'btnDiagnosticFailureClose',
@@ -4213,6 +4215,9 @@
     if (dom.btnDiagnosticAbort) {
       dom.btnDiagnosticAbort.addEventListener('click', handleDiagnosticAbort);
     }
+    if (dom.btnDiagnosticOpenFolder) {
+      dom.btnDiagnosticOpenFolder.addEventListener('click', handleOpenDiagnosticFolder);
+    }
     if (dom.btnDiagnosticSuccessClose) {
       dom.btnDiagnosticSuccessClose.addEventListener('click', closeDiagnosticBundleModal);
     }
@@ -5002,8 +5007,9 @@
 
   function renderPracticeRecent() {
     var record = state.practiceRecord;
+    var hasRecord = Boolean(record && record.lastPracticeAt);
     var text = '尚未进行设备彩排';
-    if (record && record.lastPracticeAt) {
+    if (hasRecord) {
       var warnings =
         record.preflight && typeof record.preflight.warnings === 'number'
           ? record.preflight.warnings
@@ -5026,6 +5032,14 @@
     }
     if (dom.practiceCardRecent) {
       dom.practiceCardRecent.textContent = text;
+    }
+    if (dom.btnClearPracticeData) {
+      dom.btnClearPracticeData.disabled = !hasRecord;
+      dom.btnClearPracticeData.title = hasRecord ? '' : '暂无可清除的彩排记录';
+    }
+    if (dom.btnPracticeClearFoot) {
+      dom.btnPracticeClearFoot.disabled = !hasRecord;
+      dom.btnPracticeClearFoot.title = hasRecord ? '' : '暂无可清除的彩排记录';
     }
   }
 
@@ -5373,6 +5387,10 @@
   }
 
   function handleClearPracticeData() {
+    if (!state.practiceRecord || !state.practiceRecord.lastPracticeAt) {
+      toast('暂无可清除的彩排记录', 'info');
+      return;
+    }
     if (!api || typeof api.clearPracticeData !== 'function') {
       toast('操作失败，请重试', 'error');
       return;
@@ -6755,6 +6773,7 @@
     state.diagnosticBusy = false;
     state.diagnosticCloseAfterCancel = false;
     state.diagnosticScreenshot = false;
+    state.diagnosticBundlePath = '';
     if (dom.includeScreenshot) {
       dom.includeScreenshot.checked = false;
     }
@@ -6914,6 +6933,7 @@
   }
 
   function populateDiagnosticSuccess(res) {
+    state.diagnosticBundlePath = res && typeof res.path === 'string' ? res.path : '';
     if (dom.diagnosticSuccessName) {
       dom.diagnosticSuccessName.textContent = res.fileName || '';
     }
@@ -7050,6 +7070,38 @@
           /* 取消失败时等待生成结果 */
         });
     }
+  }
+
+  function handleOpenDiagnosticFolder() {
+    var filePath = state.diagnosticBundlePath;
+    if (!filePath) {
+      toast('找不到诊断包文件，可能已被移动或删除', 'error');
+      return;
+    }
+    if (!api || typeof api.showItemInFolder !== 'function') {
+      toast('无法打开所在目录，请手动前往保存位置', 'error');
+      return;
+    }
+    if (dom.btnDiagnosticOpenFolder) {
+      dom.btnDiagnosticOpenFolder.disabled = true;
+    }
+    Promise.resolve()
+      .then(function () {
+        return api.showItemInFolder(filePath);
+      })
+      .then(function (res) {
+        if (res && res.ok === false) {
+          toast(pickError(res), 'error');
+        }
+      })
+      .catch(function () {
+        toast('无法打开所在目录，请手动前往保存位置', 'error');
+      })
+      .then(function () {
+        if (dom.btnDiagnosticOpenFolder) {
+          dom.btnDiagnosticOpenFolder.disabled = false;
+        }
+      });
   }
 
   function handleDiagnosticFailureRetry() {

@@ -1281,6 +1281,27 @@ input {
   margin-top: 18px;
 }
 
+/* 长内容弹窗：底部操作区吸底，较矮窗口下无需滚动即可看到并点击按钮 */
+.modal-sticky-foot .modal-foot {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  margin: 18px -20px -16px;
+  padding: 12px 20px 16px;
+  border-top: 1px solid var(--border);
+  border-radius: 0 0 15px 15px;
+  background: var(--surface);
+}
+
+/* 恢复默认确认：DOM 顺序让「取消」位于 Tab 末尾，视觉顺序仍为「取消」在左、「恢复默认」在右 */
+#resetModal .modal-foot #btnResetOk {
+  order: 2;
+}
+
+#resetModal .modal-foot #btnResetCancel {
+  order: 1;
+}
+
 /* ---------- 表单 ---------- */
 .form-error {
   margin-bottom: 13px;

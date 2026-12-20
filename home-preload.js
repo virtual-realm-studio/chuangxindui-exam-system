@@ -47,6 +47,7 @@ contextBridge.exposeInMainWorld('homeAPI', {
   exportDiagnostics: () => ipcRenderer.invoke('home:export-diagnostics'),
   generateDiagnosticBundle: (payload) => ipcRenderer.invoke('home:generate-diagnostic-bundle', payload),
   cancelDiagnosticBundle: () => ipcRenderer.invoke('home:cancel-diagnostic-bundle'),
+  showItemInFolder: (filePath) => ipcRenderer.invoke('home:show-item-in-folder', filePath),
   setDiagnosticModalVisible: (visible) => ipcRenderer.invoke('home:set-diagnostic-modal-visible', visible),
   resetSettings: () => ipcRenderer.invoke('home:reset-settings'),
   exportProfile: () => ipcRenderer.invoke('home:export-profile'),

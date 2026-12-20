@@ -535,7 +535,7 @@
               <div class="setting-control setting-control-stack">
                 <div class="setting-button-row">
                   <button type="button" class="btn btn-primary" id="btnPracticeFromSettings">开始设备彩排</button>
-                  <button type="button" class="btn btn-secondary" id="btnClearPracticeData">清除彩排数据</button>
+                  <button type="button" class="btn btn-secondary" id="btnClearPracticeData" disabled>清除彩排数据</button>
                 </div>
               </div>
             </section>
@@ -778,8 +778,8 @@
       </div>
       <p class="confirm-desc">将重置全部个性化设置（主题、缩放、启动、托盘、通知、更新、排序等），并保留当前考试列表。此操作无法撤销，是否继续？</p>
       <div class="modal-foot">
-        <button type="button" class="btn btn-secondary" id="btnResetCancel">取消</button>
         <button type="button" class="btn btn-danger" id="btnResetOk">恢复默认</button>
+        <button type="button" class="btn btn-secondary" id="btnResetCancel">取消</button>
       </div>
     </div>
   </div>
@@ -859,7 +859,7 @@
 
   <div class="modal-layer" id="diagnosticBundleModal" hidden>
     <div class="modal-backdrop" data-close="diagnostic-bundle"></div>
-    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="diagnosticBundleTitle">
+    <div class="modal modal-wide modal-sticky-foot" role="dialog" aria-modal="true" aria-labelledby="diagnosticBundleTitle">
       <div class="modal-head">
         <h3 class="modal-title" id="diagnosticBundleTitle">生成诊断包</h3>
         <button type="button" class="icon-btn" data-close="diagnostic-bundle" aria-label="关闭" title="关闭">
@@ -945,6 +945,7 @@
         <p class="diagnostic-warning" id="diagnosticSuccessWarning" hidden></p>
         <p class="package-hint">请手动发送给组织者；应用不会自动上传。</p>
         <div class="modal-foot">
+          <button type="button" class="btn btn-secondary" id="btnDiagnosticOpenFolder">打开所在目录</button>
           <button type="button" class="btn btn-primary" id="btnDiagnosticSuccessClose">关闭</button>
         </div>
       </div>
@@ -1029,7 +1030,7 @@
 
   <div class="modal-layer" id="preflightModal" hidden>
     <div class="modal-backdrop" data-close="preflight"></div>
-    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="preflightTitle">
+    <div class="modal modal-wide modal-sticky-foot" role="dialog" aria-modal="true" aria-labelledby="preflightTitle">
       <div class="modal-head">
         <h3 class="modal-title" id="preflightTitle">考前自检</h3>
         <button type="button" class="icon-btn" id="btnPreflightClose" data-close="preflight" aria-label="关闭" title="关闭">
@@ -1057,7 +1058,7 @@
 
   <div class="modal-layer" id="practiceModal" hidden>
     <div class="modal-backdrop" data-close="practice"></div>
-    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="practiceTitle">
+    <div class="modal modal-wide modal-sticky-foot" role="dialog" aria-modal="true" aria-labelledby="practiceTitle">
       <div class="modal-head">
         <h3 class="modal-title" id="practiceTitle">设备彩排</h3>
         <button type="button" class="icon-btn" id="btnPracticeClose" data-close="practice" aria-label="关闭" title="关闭">
@@ -1083,7 +1084,7 @@
       <div class="preflight-list" id="practiceList"></div>
       <p class="backup-empty" id="practiceEmpty">点击「开始检查」完成 7 项设备与网络检查。</p>
       <div class="modal-foot">
-        <button type="button" class="btn btn-secondary" id="btnPracticeClearFoot">清除彩排数据</button>
+        <button type="button" class="btn btn-secondary" id="btnPracticeClearFoot" disabled>清除彩排数据</button>
         <button type="button" class="btn btn-secondary" id="btnPracticeCloseFoot">关闭</button>
         <button type="button" class="btn btn-primary" id="btnPracticeStart" disabled>开始彩排</button>
       </div>
@@ -1092,7 +1093,7 @@
 
   <div class="modal-layer" id="practiceSummaryModal" hidden>
     <div class="modal-backdrop" data-close="practice-summary"></div>
-    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="practiceSummaryTitle">
+    <div class="modal modal-wide modal-sticky-foot" role="dialog" aria-modal="true" aria-labelledby="practiceSummaryTitle">
       <div class="modal-head">
         <h3 class="modal-title" id="practiceSummaryTitle">设备彩排完成</h3>
         <button type="button" class="icon-btn" id="btnPracticeSummaryClose" data-close="practice-summary" aria-label="关闭" title="关闭">
