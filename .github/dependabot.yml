@@ -4,7 +4,7 @@ updates:
     directory: "/"
     schedule:
       interval: "daily"
-      time: "08:00"
+      time: "22:00"
       timezone: "Asia/Shanghai"
     open-pull-requests-limit: 10
     commit-message:
