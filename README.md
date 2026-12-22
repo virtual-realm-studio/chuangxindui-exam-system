@@ -515,7 +515,7 @@
 | --- | --- |
 | Electron | 45.8.2 |
 | Chromium | 156.0.8078.159 |
-| V8 |15.6.75.113electron.c7ba4130c1049e77 |
+| V8 | 15.6.75.113-electron.c7ba4130c1049e77 |
 | Node.js（运行时） | 24.24.0 |
 | electron-builder | 26.18.1 |
 | electron-updater | 6.8.12 |
